@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: skythread-server
+    runtime: node
+    plan: free
+    # rooms live in memory, so run exactly one instance
+    numInstances: 1
+    buildCommand: npm ci --include=dev
+    startCommand: node --import tsx server/index.ts
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: ALLOWED_ORIGINS
+        sync: false

@@ -1,0 +1,17 @@
+[build]
+  command = "npx vite build -c netlify/vite.config.ts"
+  publish = "dist-netlify"
+
+[build.environment]
+  NODE_VERSION = "22"
+  # set VITE_WS_URL in the Netlify UI, e.g. wss://skythread-server.onrender.com/ws
+
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
+
+[[headers]]
+  for = "/assets/*"
+  [headers.values]
+    Cache-Control = "public, max-age=31536000, immutable"
