@@ -1,4 +1,5 @@
-// Usage: node qa/shoot.mjs pose:view ...   (requires playwright installed in /tmp/qa)
+// Usage: npx vite build -c qa/vite.config.ts && node qa/shoot.mjs turntable poses arms-idle ...
+// (requires playwright installed in /tmp/qa, or set PLAYWRIGHT)
 import { createServer } from "node:http";
 import { readFile, mkdir } from "node:fs/promises";
 const { chromium } = await import(process.env.PLAYWRIGHT ?? "/tmp/qa/node_modules/playwright/index.mjs");
@@ -17,16 +18,10 @@ page.on("pageerror", (e) => console.log("pageerror:", e.message));
 await page.goto("http://localhost:4555/");
 await page.waitForFunction(() => document.title === "ready", null, { timeout: 90000 });
 await mkdir("qa/shots", { recursive: true });
-if (process.argv[2] === "sheet") {
-  await page.setViewportSize({ width: 1600, height: 1400 });
-  await page.evaluate(() => window.sheet());
-  await page.screenshot({ path: "qa/shots/pose-sheet.png" });
-}
-for (const arg of process.argv.slice(2).filter((a) => a !== "sheet")) {
-  const [pose, view = "fp"] = arg.split(":");
-  await page.evaluate(([p, v]) => window.shot(p, v), [pose, view]);
-  await page.screenshot({ path: `qa/shots/${pose}-${view}.png` });
-  console.log("shot", pose, view);
+for (const name of process.argv.slice(2)) {
+  await page.evaluate((n) => window.shot(n), name);
+  await page.locator("canvas").screenshot({ path: `qa/shots/${name}.png`, timeout: 90000 });
+  console.log("shot", name);
 }
 await browser.close();
 server.close();

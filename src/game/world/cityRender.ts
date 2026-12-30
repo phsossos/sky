@@ -162,8 +162,8 @@ function groundMaterial(u: WorldUniforms) {
         vec3 asphalt = vec3(0.055,0.058,0.064)*(0.8+0.4*n+0.25*fine);
         col = mix(col, asphalt, road);
         float yellow = 0.0, white = 0.0;
-        if (roadX > 0.5 && d.y > 14.0) { yellow = band(d.x, 0.18, 0.34); white = band(d.x, 3.2, 3.38)*step(0.45, fract(vW.z/7.0)); }
-        if (roadZ > 0.5 && d.x > 14.0) { yellow = band(d.y, 0.18, 0.34); white = band(d.y, 3.2, 3.38)*step(0.45, fract(vW.x/7.0)); }
+        if (roadX > 0.5 && d.y > 14.0) { yellow = band(d.x, 0.18, 0.34); white = band(d.x, 3.17, 3.33)*step(0.45, fract(vW.z/7.0)); }
+        if (roadZ > 0.5 && d.x > 14.0) { yellow = band(d.y, 0.18, 0.34); white = band(d.y, 3.17, 3.33)*step(0.45, fract(vW.x/7.0)); }
         if (roadX > 0.5 && d.y > 10.4 && d.y < 13.6) white = step(0.5, fract(vW.x/1.3));
         if (roadZ > 0.5 && d.x > 10.4 && d.x < 13.6) white = step(0.5, fract(vW.z/1.3));
         col = mix(col, vec3(0.75,0.52,0.05), yellow);
@@ -265,30 +265,12 @@ function lampGeo() {
     part(new THREE.BoxGeometry(0.55, 0.16, 0.26), 0xffdfa0, 1.5, 6.92, 0),
   ])!;
 }
-/** Car body from an extruded side profile, with glazing and wheels. */
-function carGeo() {
-  const profile = (pts: [number, number][], depth: number, color: number) => {
-    const s = new THREE.Shape(pts.map(([x, y]) => new THREE.Vector2(x, y)));
-    return paint(new THREE.ExtrudeGeometry(s, { depth, bevelThickness: 0.08, bevelSize: 0.08, bevelSegments: 2 }).translate(0, 0, -depth / 2), color);
-  };
-  const parts = [
-    profile([[-2.3, 0.42], [2.3, 0.42], [2.32, 0.85], [1.5, 1.0], [-1.7, 1.04], [-2.28, 0.9]], 1.75, 0xffffff),
-    profile([[-1.45, 1.05], [0.95, 1.05], [0.35, 1.58], [-0.95, 1.6]], 1.56, 0x1b242c),
-    profile([[-0.9, 1.6], [0.32, 1.58], [0.22, 1.68], [-0.8, 1.69]], 1.54, 0xffffff),
-  ];
-  for (const x of [-1.45, 1.45]) for (const z of [-0.9, 0.9]) parts.push(part(new THREE.CylinderGeometry(0.4, 0.4, 0.26, 14).rotateX(Math.PI / 2), 0x0b0b0c, x, 0.4, z));
-  return mergeGeometries(parts)!;
-}
-
 export class CityView {
   readonly group = new THREE.Group();
   readonly uniforms: WorldUniforms = { uNight: { value: 0 }, uTime: { value: 0 }, uDetail: { value: 1 }, uWet: { value: 0 } };
   private chunks: { x: number; z: number; far: THREE.Group; near: THREE.Group }[] = [];
-  private cars: THREE.InstancedMesh;
-  private carData: { line: number; t: number; speed: number; axis: 0 | 1; dir: 1 | -1 }[] = [];
   private glimmers: THREE.Mesh[] = [];
   private tmp = new THREE.Object3D();
-  private carCount = 0;
 
   constructor(private city: City) {
     const u = this.uniforms;
@@ -380,20 +362,6 @@ export class CityView {
     this.addTerrain();
     this.addSkyline();
     this.addLandmarkDetail();
-
-    // traffic
-    const r = rng(99);
-    const carMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.28, metalness: 0.45 });
-    this.carCount = 420;
-    this.cars = new THREE.InstancedMesh(carGeo(), carMat, this.carCount);
-    this.cars.frustumCulled = false;
-    const colors = [0xf2b705, 0xf2b705, 0xf2b705, 0xd8d8d8, 0x16181c, 0x8a1c1c, 0x1f3f6e, 0x6b7077];
-    for (let i = 0; i < this.carCount; i++) {
-      const dir: 1 | -1 = r() < 0.5 ? 1 : -1;
-      this.carData.push({ line: 1 + Math.floor(r() * (BLOCKS - 1)), t: r() * HALF * 2 - HALF, speed: 7 + r() * 8, axis: r() < 0.5 ? 0 : 1, dir });
-      this.cars.setColorAt(i, new THREE.Color(colors[Math.floor(r() * colors.length)]));
-    }
-    this.group.add(this.cars);
 
     const gem = new THREE.OctahedronGeometry(0.55);
     const gemMat = new THREE.MeshStandardMaterial({ color: 0xffc45a, emissive: 0xffa424, emissiveIntensity: 2.2, roughness: 0.2, metalness: 0.6 });
@@ -499,33 +467,13 @@ export class CityView {
   }
 
   /** Distance-based streaming: hide far chunks, only show small props nearby. */
-  update(dt: number, time: number, cam: THREE.Vector3, viewDistance: number, detailDistance: number, traffic: number, collected: Set<number>) {
+  update(time: number, cam: THREE.Vector3, viewDistance: number, detailDistance: number, collected: Set<number>) {
     this.uniforms.uTime.value = time;
     for (const c of this.chunks) {
       const d = Math.hypot(c.x - cam.x, c.z - cam.z);
       c.far.visible = d < viewDistance + 130;
       c.near.visible = d < detailDistance + 120;
     }
-    const n = Math.floor(this.carCount * traffic);
-    this.cars.count = n;
-    for (let i = 0; i < n; i++) {
-      const c = this.carData[i];
-      c.t += c.speed * c.dir * dt;
-      if (c.t > HALF) c.t -= HALF * 2;
-      if (c.t < -HALF) c.t += HALF * 2;
-      const lane = -HALF + c.line * PITCH + (c.axis === 0 ? c.dir : -c.dir) * 2.1;
-      if (c.axis === 0) {
-        this.tmp.position.set(c.t, 0, lane);
-        this.tmp.rotation.set(0, c.dir > 0 ? 0 : Math.PI, 0);
-      } else {
-        this.tmp.position.set(lane, 0, c.t);
-        this.tmp.rotation.set(0, c.dir > 0 ? -Math.PI / 2 : Math.PI / 2, 0);
-      }
-      this.tmp.scale.setScalar(1);
-      this.tmp.updateMatrix();
-      this.cars.setMatrixAt(i, this.tmp.matrix);
-    }
-    this.cars.instanceMatrix.needsUpdate = true;
     this.glimmers.forEach((g, i) => {
       g.visible = !collected.has(i);
       g.rotation.y = time * 1.6 + i;

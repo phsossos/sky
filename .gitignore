@@ -5,3 +5,4 @@ dist-netlify
 next-env.d.ts
 *.tsbuildinfo
 qa/shots
+.cache

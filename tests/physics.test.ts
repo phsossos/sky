@@ -100,3 +100,34 @@ test("zipping up to an overhang crawls on the ceiling", () => {
   assert.equal(b.mode, "ceil");
   assert.ok(Math.abs(b.pos[0] - x) > 1, "moved along the underside");
 });
+
+test("assisted swing finds anchors by low and tall buildings; advanced needs real aim", () => {
+  const tall = findAnchor(city, [0, 40, 200], 0, 0.3, 1);
+  assert.ok(tall && tall[1] > 47);
+  const low = city.boxes.find((b) => b.minY === 0 && b.maxY < 30 && b.maxY > 20 && b.chunk >= 0)!;
+  const pos: V = [low.minX - 12, 0, (low.minZ + low.maxZ) / 2];
+  assert.ok(findAnchor(city, pos, -Math.PI / 2, 0.4, 1), "low block");
+  // straight up into open sky: assistance finds something, precision mode does not
+  assert.equal(findAnchor(city, [0, 40, 200], 0, 1.45, 1, false), null);
+  assert.ok(findAnchor(city, [0, 40, 200], 0, 1.45, 1, true));
+});
+
+test("assisted swing chains new lines while held, stays bounded and re-attaches after release", () => {
+  const b = createBody([0, 60, 230]);
+  b.vel = [0, 0, -12];
+  let attaches = 0, max = 0;
+  const points = new Set<string>();
+  const count = () => {
+    for (const e of b.events.splice(0)) if (e.type === "attach") { attaches++; points.add(e.point.join()); }
+    max = Math.max(max, Math.hypot(...b.vel));
+    assert.ok(!inside(b.pos));
+  };
+  run(b, { swingR: true, moveY: 1, pitch: 0.25 }, 8, count);
+  assert.ok(attaches >= 2 && points.size >= 2, `attaches ${attaches}`);
+  assert.ok(max < 55, `speed stays readable: ${max}`);
+  run(b, {}, 0.1, count);
+  assert.equal(b.anchor, null);
+  const before = attaches;
+  run(b, { swingL: true, pitch: 0.5 }, 0.8, count);
+  assert.ok(attaches > before, "re-attach");
+});

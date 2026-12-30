@@ -15,17 +15,19 @@ export interface Graphics {
   post: boolean;
   fpsLimit: 0 | 30 | 60;
   dynamicRes: boolean;
+  /** ambient civilians simulated around the player */
+  npcs: number;
 }
 
 export const PRESETS: Record<PresetName, Omit<Graphics, "preset">> = {
-  battery: { resolution: 0.6, shadows: 0, textures: 0, viewDistance: 450, effects: 0.3, aa: false, post: false, fpsLimit: 30, dynamicRes: true },
-  performance: { resolution: 0.75, shadows: 0, textures: 0, viewDistance: 650, effects: 0.6, aa: false, post: false, fpsLimit: 0, dynamicRes: true },
-  balanced: { resolution: 0.9, shadows: 1, textures: 1, viewDistance: 900, effects: 1, aa: true, post: false, fpsLimit: 0, dynamicRes: true },
-  high: { resolution: 1, shadows: 2, textures: 1, viewDistance: 1400, effects: 1, aa: true, post: true, fpsLimit: 0, dynamicRes: true },
-  ultra: { resolution: 1, shadows: 3, textures: 1, viewDistance: 2000, effects: 1, aa: true, post: true, fpsLimit: 0, dynamicRes: false },
+  battery: { resolution: 0.6, shadows: 0, textures: 0, viewDistance: 450, effects: 0.3, aa: false, post: false, fpsLimit: 30, dynamicRes: true, npcs: 10 },
+  performance: { resolution: 0.75, shadows: 0, textures: 0, viewDistance: 650, effects: 0.6, aa: false, post: false, fpsLimit: 0, dynamicRes: true, npcs: 16 },
+  balanced: { resolution: 0.9, shadows: 1, textures: 1, viewDistance: 900, effects: 1, aa: true, post: false, fpsLimit: 0, dynamicRes: true, npcs: 26 },
+  high: { resolution: 1, shadows: 2, textures: 1, viewDistance: 1400, effects: 1, aa: true, post: true, fpsLimit: 0, dynamicRes: true, npcs: 36 },
+  ultra: { resolution: 1, shadows: 3, textures: 1, viewDistance: 2000, effects: 1, aa: true, post: true, fpsLimit: 0, dynamicRes: false, npcs: 44 },
 };
 
-export const TOUCH_BUTTONS = ["swing", "jump", "sprint", "zip", "interact", "punch", "trick"] as const;
+export const TOUCH_BUTTONS = ["swing", "jump", "sprint", "zip", "interact", "punch", "trick", "heavy", "dodge", "web"] as const;
 export type TouchButton = (typeof TOUCH_BUTTONS)[number];
 
 /** x/y: percentage from the right and bottom edges */
@@ -37,8 +39,11 @@ export const DEFAULT_LAYOUT: Record<TouchButton | "stick", TouchLayout> = {
   sprint: { x: 17, y: 7, size: 58 },
   zip: { x: 21, y: 30, size: 60 },
   interact: { x: 4, y: 48, size: 48 },
-  punch: { x: 13, y: 49, size: 48 },
-  trick: { x: 22, y: 52, size: 44 },
+  punch: { x: 13, y: 49, size: 56 },
+  trick: { x: 14, y: 66, size: 40 },
+  heavy: { x: 22, y: 50, size: 50 },
+  dodge: { x: 29, y: 8, size: 56 },
+  web: { x: 30, y: 29, size: 54 },
   stick: { x: 82, y: 9, size: 124 },
 };
 
@@ -60,6 +65,9 @@ export interface Settings {
   uiScale: number;
   viewport: number;
   serverUrl: string;
+  swingMode: "assisted" | "advanced";
+  swingToggle: boolean;
+  cameraShake: number;
 }
 
 export const isTouch = () => typeof window !== "undefined" && (window.matchMedia("(pointer: coarse)").matches || "ontouchstart" in window);
@@ -92,6 +100,9 @@ export function defaultSettings(): Settings {
     uiScale: 1,
     viewport: 100,
     serverUrl: "",
+    swingMode: "assisted",
+    swingToggle: false,
+    cameraShake: 0.6,
   };
 }
 

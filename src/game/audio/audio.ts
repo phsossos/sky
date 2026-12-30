@@ -116,6 +116,26 @@ export class GameAudio {
   step() { this.burst(0.07, 1100, 280, 0.12, "lowpass", 0.8); }
   punch() { this.burst(0.14, 700, 150, 0.35, "lowpass", 1); }
   collect() { [660, 880, 1320].forEach((f, i) => this.tone(f, f, 0.35, 0.16, this.sfxBus, "sine", i * 0.09)); }
+  impact(heavy: boolean) { this.burst(heavy ? 0.2 : 0.11, heavy ? 500 : 900, 90, heavy ? 0.6 : 0.4, "lowpass", 1.2); this.tone(heavy ? 130 : 190, 50, heavy ? 0.18 : 0.1, heavy ? 0.3 : 0.16, this.sfxBus, "sine"); }
+  whoosh() { this.burst(0.16, 400, 1600, 0.16, "bandpass", 1.1); }
+  hurt() { this.tone(150, 80, 0.2, 0.25, this.sfxBus, "triangle"); this.burst(0.12, 600, 150, 0.3, "lowpass", 1); }
+  notify() { this.tone(740, 740, 0.12, 0.1, this.uiBus, "triangle"); this.tone(980, 980, 0.18, 0.1, this.uiBus, "triangle", 0.13); }
+  private sirenAt = 0;
+  /** Two-tone wail, scheduled in short slices so it follows distance smoothly. */
+  siren(level: number, time: number) {
+    if (level <= 0.02 || time < this.sirenAt) return;
+    this.sirenAt = time + 0.5;
+    const hi = Math.floor(time) % 2 === 0;
+    this.tone(hi ? 620 : 880, hi ? 880 : 620, 0.55, 0.06 * level, this.ambBus, "sawtooth");
+  }
+  /** Murmur of nearby people. */
+  private murmurAt = 0;
+  crowd(people: number, time: number) {
+    if (time < this.murmurAt || people < 1) return;
+    this.murmurAt = time + 0.18 + Math.random() * 0.5;
+    const f = 170 + Math.random() * 230;
+    this.tone(f, f * (0.8 + Math.random() * 0.4), 0.12, 0.004 * Math.min(8, people), this.ambBus, "triangle");
+  }
   ui() { this.tone(520, 780, 0.07, 0.09, this.uiBus, "triangle"); }
 
   update(dt: number, speed: number, altitude: number, rain: number, playing: boolean) {

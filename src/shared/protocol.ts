@@ -3,6 +3,7 @@ export const MOVE_STATES = [
 ] as const;
 export type MoveState = (typeof MOVE_STATES)[number];
 export type Vec3T = [number, number, number];
+import type { ActionKind, CityFx, CityState } from "./incidents";
 
 export const SUIT_IDS = ["tidewater", "nightshade", "solar", "verdant"] as const;
 export type SuitId = (typeof SUIT_IDS)[number];
@@ -38,6 +39,7 @@ export type ClientMsg =
   | { t: "leave" }
   | { t: "suit"; suit: SuitId }
   | ({ t: "state" } & PlayerPose)
+  | { t: "act"; kind: ActionKind; target?: number }
   | { t: "ping"; ts: number };
 
 export type ServerMsg =
@@ -48,6 +50,8 @@ export type ServerMsg =
   | { t: "player_leave"; id: string }
   | { t: "snapshot"; time: number; players: PlayerInfo[] }
   | { t: "correct"; p: Vec3T }
+  | { t: "city"; city: CityState; composure: number; xp: number }
+  | { t: "fx"; fx: CityFx[] }
   | { t: "rooms"; rooms: RoomSummary[] }
   | { t: "error"; code: "no_room" | "room_full" | "bad_message" | "server_full" }
   | { t: "pong"; ts: number };

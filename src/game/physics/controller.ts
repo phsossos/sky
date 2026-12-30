@@ -22,6 +22,8 @@ export interface Input {
   swingR: boolean;
   zip: boolean; // edge
   wall: boolean; // edge: grab / let go
+  /** assisted swinging (default): forgiving targeting, buffering, chaining and steering */
+  assist?: boolean;
 }
 
 export interface Body {
@@ -39,6 +41,10 @@ export interface Body {
   lastRoof: V;
   swingHeld: boolean;
   cooldown: number;
+  /** seconds left to satisfy a buffered swing press */
+  buffer: number;
+  /** delay before a held input re-attaches after an assisted auto-release */
+  chain: number;
 }
 
 export type GameEvent =
@@ -53,7 +59,7 @@ export type GameEvent =
 
 export const createBody = (pos: V): Body => ({
   pos: [...pos], vel: [0, 0, 0], mode: "air", anchor: null, rope: 0, hand: 1, normal: [0, 0, 1],
-  zipTarget: null, airTime: 0, wallRun: false, events: [], lastRoof: [...pos], swingHeld: false, cooldown: 0,
+  zipTarget: null, airTime: 0, wallRun: false, events: [], lastRoof: [...pos], swingHeld: false, cooldown: 0, buffer: 0, chain: 0,
 });
 
 export const forwardOf = (yaw: number, pitch: number): V => [
@@ -62,20 +68,39 @@ export const forwardOf = (yaw: number, pitch: number): V => [
 
 export const groundHeight = (x: number) => (Math.abs(x) <= HALF + 4 || x > HALF + 300 ? 0 : -6);
 
-/** Pick a line anchor: rays fan out above the view direction, biased to the casting hand. */
-export function findAnchor(city: City, pos: V, yaw: number, pitch: number, hand: 0 | 1): V | null {
+/**
+ * Pick a line anchor. Assisted mode fans rays across a controlled cone and scores the hits
+ * (high above, mid range, close to the aim); advanced mode only accepts what is under the crosshair.
+ */
+export function findAnchor(city: City, pos: V, yaw: number, pitch: number, hand: 0 | 1, assist = true): V | null {
   const origin: V = [pos[0], pos[1] + CHEST, pos[2]];
-  const side = hand === 0 ? 1 : -1; // positive yaw turns left
-  let best: V | null = null, bestScore = -Infinity;
-  for (const dy of [0.12, 0.34, -0.1, 0.6, -0.38, 0.9, -0.7, 1.25, -1.15]) {
-    for (const p of [Math.max(0.5, pitch), 0.85, 0.3, 1.15]) {
-      const hit = raycast(city, origin, forwardOf(yaw + dy * side, Math.min(1.35, p)), LINE_RANGE);
-      if (!hit) continue;
-      const rise = hit.point[1] - origin[1];
-      if (rise < 7) continue;
-      const score = -Math.abs(dy) * 30 - Math.abs(hit.dist - 55) * 0.35 + Math.min(rise, 60) * 0.3 + (dy * side > 0 ? 3 : 0);
-      if (score > bestScore) { bestScore = score; best = hit.point; }
+  if (!assist) {
+    for (const [dy, dp] of [[0, 0], [0.04, 0], [-0.04, 0], [0, 0.05], [0, -0.05]]) {
+      const hit = raycast(city, origin, forwardOf(yaw + dy, Math.max(-0.2, Math.min(1.45, pitch + dp))), LINE_RANGE);
+      if (hit && hit.point[1] - origin[1] >= 3) return hit.point;
     }
+    return null;
+  }
+  const side = hand === 0 ? 1 : -1; // positive yaw turns left
+  const ahead: V = [-Math.sin(yaw), 0, -Math.cos(yaw)];
+  const aim = Math.max(0.3, Math.min(1.25, pitch));
+  let best: V | null = null, bestScore = -Infinity;
+  // the narrow cone first; only widen when nothing useful was found
+  for (const cone of [[0, 0.14, -0.14, 0.32, -0.32, 0.55, -0.55], [0.82, -0.82, 1.15, -1.15]]) {
+    for (const dy of cone) {
+      for (const p of [aim, 0.55, 0.78, 1.0, 1.22, 0.32]) {
+        const hit = raycast(city, origin, forwardOf(yaw + dy * side, p), 115);
+        if (!hit) continue;
+        const rise = hit.point[1] - origin[1];
+        if (rise < 7) continue;
+        const forward = (hit.point[0] - origin[0]) * ahead[0] + (hit.point[2] - origin[2]) * ahead[2];
+        if (forward < -4) continue;
+        const score = -Math.abs(dy) * 24 - Math.abs(p - aim) * 7 - Math.abs(hit.dist - 46) * 0.28 - Math.max(0, hit.dist - 80) * 0.5
+          + Math.min(rise, 45) * 0.36 + (dy * side > 0 ? 2.5 : 0) - (hit.box.style === 5 ? 7 : 0);
+        if (score > bestScore) { bestScore = score; best = hit.point; }
+      }
+    }
+    if (best) break;
   }
   return best;
 }
@@ -96,19 +121,28 @@ export function step(city: City, b: Body, input: Input, dt: number) {
   if (wl > 1) { wx /= wl; wz /= wl; }
 
   // ---- line swing: hold to attach, let go to release ----
+  const assist = input.assist !== false;
   const wantSwing = input.swingL || input.swingR;
-  if (wantSwing && !b.swingHeld && b.mode !== "swing") {
-    const hand: 0 | 1 = input.swingL ? 0 : 1;
-    const a = findAnchor(city, pos, input.yaw, input.pitch, hand);
+  const pressed = wantSwing && !b.swingHeld;
+  if (!wantSwing) b.buffer = b.chain = 0;
+  if (pressed) b.buffer = assist ? 0.6 : 1e-6;
+  const chaining = assist && wantSwing && b.chain > 0 && (b.chain -= dt) <= 0 && b.mode === "air";
+  if (chaining) b.buffer = Math.max(b.buffer, 0.6);
+  else if (b.chain < 0 && b.mode === "air" && wantSwing) b.chain = 0.05;
+  if (b.buffer > 0 && b.mode !== "swing" && b.mode !== "zip") {
+    const hand: 0 | 1 = input.swingL ? 0 : chaining ? (b.hand ? 0 : 1) : 1;
+    const a = findAnchor(city, pos, input.yaw, input.pitch, hand, assist);
+    b.buffer -= dt;
     if (a) {
-      if (b.mode === "ground") { pos[1] += 0.3; vel[1] = Math.max(vel[1], 13); }
+      if (b.mode === "ground") { pos[1] += 0.3; vel[1] = Math.max(vel[1], 12); }
       if (b.mode === "wall") { vel[0] += b.normal[0] * 8; vel[2] += b.normal[2] * 8; }
       b.mode = "swing";
       b.anchor = a;
       b.hand = hand;
       b.rope = Math.hypot(a[0] - pos[0], a[1] - pos[1] - CHEST, a[2] - pos[2]);
+      b.buffer = b.chain = 0;
       b.events.push({ type: "attach", hand, point: a });
-    } else b.events.push({ type: "noanchor" });
+    } else if (b.buffer <= 0) b.events.push({ type: "noanchor" });
   }
   b.swingHeld = wantSwing;
 
@@ -116,9 +150,9 @@ export function step(city: City, b: Body, input: Input, dt: number) {
     b.anchor = null;
     b.mode = "air";
     if (boost && vel[1] > -6) {
-      vel[1] += 6;
-      vel[0] *= 1.08;
-      vel[2] *= 1.08;
+      const fast = Math.hypot(vel[0], vel[2]) > 32;
+      vel[1] += fast ? 3 : 5;
+      if (!fast) { vel[0] *= 1.07; vel[2] *= 1.07; }
     }
     b.events.push({ type: "release" });
   };
@@ -166,23 +200,41 @@ export function step(city: City, b: Body, input: Input, dt: number) {
     vel[0] -= vel[0] * drag; vel[1] -= vel[1] * drag; vel[2] -= vel[2] * drag;
   } else if (b.mode === "swing" && b.anchor) {
     const a = b.anchor;
-    vel[1] -= GRAVITY * dt;
-    vel[0] += wx * 11 * dt;
-    vel[2] += wz * 11 * dt;
+    // slightly heavier on the way down, lighter on the way up: a more fluid pendulum
+    vel[1] -= GRAVITY * (vel[1] < 0 ? 1.12 : 0.9) * dt;
+    vel[0] += wx * 12 * dt;
+    vel[2] += wz * 12 * dt;
+    if (assist && input.moveY > 0) {
+      // carve toward where the player looks without changing speed
+      const flat = Math.hypot(vel[0], vel[2]);
+      if (flat > 6) {
+        const from = Math.atan2(vel[0], vel[2]), to = Math.atan2(fwd[0], fwd[2]);
+        const d = Math.atan2(Math.sin(to - from), Math.cos(to - from));
+        const turn = from + Math.max(-0.75 * dt, Math.min(0.75 * dt, d));
+        if (Math.abs(d) < 2) { vel[0] = Math.sin(turn) * flat; vel[2] = Math.cos(turn) * flat; }
+      }
+    }
     const sp = Math.hypot(...vel);
-    // pumping: add energy along the direction of travel while holding forward
-    if (input.moveY > 0 && sp > 2 && sp < 46 && pos[1] + CHEST < a[1] - b.rope * 0.5) {
-      const push = (input.sprint ? 13 : 8) * dt / sp;
+    // pumping: add energy along the direction of travel
+    const pumping = input.moveY > 0 || (assist && input.moveY === 0 && sp < 22);
+    if (pumping && sp > 2 && sp < 44 && pos[1] + CHEST < a[1] - b.rope * 0.5) {
+      const push = (input.sprint ? 13 : assist ? 9 : 7) * dt / sp;
       vel[0] += vel[0] * push; vel[1] += vel[1] * push; vel[2] += vel[2] * push;
     }
-    const drag = 0.0009 * sp * dt;
+    // soft ceiling: chained swings stay readable instead of accelerating without limit
+    const drag = 0.0009 * sp * dt + Math.max(0, sp - 40) * 0.035 * dt;
     vel[0] -= vel[0] * drag; vel[1] -= vel[1] * drag; vel[2] -= vel[2] * drag;
     // keep the lowest point of the arc above the street
-    const maxRope = Math.max(6, a[1] - groundHeight(pos[0]) - CHEST - 3);
-    if (b.rope > maxRope) b.rope = Math.max(maxRope, b.rope - 34 * dt);
+    const maxRope = Math.max(6, a[1] - groundHeight(pos[0]) - CHEST - 3.5);
+    if (b.rope > maxRope) b.rope = Math.max(maxRope, b.rope - Math.min(26, 6 + (b.rope - maxRope) * 3) * dt);
     else if (input.sprint && b.rope > 14) b.rope -= 6 * dt;
     if (input.jump) release(true);
     else if (!wantSwing) release(true);
+    else if (assist && vel[1] > 2 && pos[1] + CHEST > a[1] - b.rope * 0.3) {
+      // top of the arc: let go and fire the next line while the input is still held
+      release(true);
+      b.chain = 0.28;
+    }
   } else if (b.mode === "wall") {
     const n = b.normal;
     const t: V = [n[2], 0, -n[0]];
@@ -277,7 +329,16 @@ export function step(city: City, b: Body, input: Input, dt: number) {
           b.rope = d;
         }
         const radial = vel[0] * nx + vel[1] * ny + vel[2] * nz;
-        if (radial > 0) { vel[0] -= radial * nx; vel[1] -= radial * ny; vel[2] -= radial * nz; }
+        if (radial > 0) {
+          const speed = Math.hypot(...vel);
+          vel[0] -= radial * nx; vel[1] -= radial * ny; vel[2] -= radial * nz;
+          // when the line snaps taut, redirect momentum along the arc instead of discarding it
+          const along = Math.hypot(...vel);
+          if (radial > 3 && along > 1) {
+            const k = 1 + ((speed - along) * (assist ? 0.45 : 0.3)) / along;
+            vel[0] *= k; vel[1] *= k; vel[2] *= k;
+          }
+        }
       }
     }
     const gh = groundHeight(pos[0]);

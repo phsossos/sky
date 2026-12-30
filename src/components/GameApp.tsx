@@ -56,7 +56,7 @@ export default function GameApp() {
         const tr = () => translate(langRef.current);
         const e: Engine = new Engine(host.current, s, {
           hud: setHud,
-          notice: (k) => notify(tr()(k)),
+          notice: (k, extra) => notify(extra ? `${tr()(k as Key)} ${extra}` : tr()(k as Key)),
           pause: () => {
             if (screenRef.current === "play") { e.setPaused(true); setScreen("pause"); }
             else if (screenRef.current === "pause") { e.setPaused(false); setScreen("play"); }
@@ -188,7 +188,7 @@ export default function GameApp() {
         )}
 
         {inGame && hud && <Hud data={hud} t={t} room={net?.room ?? null} ping={net?.ping ?? 0} />}
-        {screen === "play" && engine && settings && touch && <TouchControls engine={engine} settings={settings} t={t} />}
+        {screen === "play" && engine && settings && touch && <TouchControls engine={engine} settings={settings} t={t} combat={!!hud?.combat} />}
         {screen === "play" && touch && (
           <button className="pause-btn" aria-label={t("paused")} onClick={() => { engine?.setPaused(true); setScreen("pause"); }}>❚❚</button>
         )}

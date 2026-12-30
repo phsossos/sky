@@ -1,3 +1,4 @@
+import type { CityFx, CityState } from "@/shared/incidents";
 import type { ClientMsg, PlayerInfo, RoomSummary, ServerMsg, SuitId, Vec3T } from "@/shared/protocol";
 
 export type NetStatus = "offline" | "connecting" | "connected" | "reconnecting";
@@ -18,9 +19,21 @@ export interface NetEvents {
   joined: (spawn: Vec3T) => void;
   correct: (p: Vec3T) => void;
   notice: (kind: "player_join" | "player_leave" | "error", detail: string) => void;
+  city?: (city: CityState, composure: number, xp: number) => void;
+  fx?: (fx: CityFx[]) => void;
 }
 
-export const defaultWsUrl = () => process.env.NEXT_PUBLIC_WS_URL ?? "";
+// `process` only exists when a bundler substitutes it (Next, the Netlify config)
+function env(read: () => string | undefined, fallback: string) {
+  try {
+    return read() ?? "";
+  } catch {
+    return fallback;
+  }
+}
+const noRelay = () => env(() => process.env.NEXT_PUBLIC_NO_RELAY, "1");
+
+export const defaultWsUrl = () => env(() => process.env.NEXT_PUBLIC_WS_URL, "");
 
 /** WebSocket when a server URL is configured, otherwise the same protocol over HTTP polling. */
 export class NetClient {
@@ -47,7 +60,7 @@ export class NetClient {
     this.suit = suit;
     this.url = url || defaultWsUrl();
     // static hosts have no /api/mp relay, so a server URL is mandatory there
-    if (!this.url && process.env.NEXT_PUBLIC_NO_RELAY) {
+    if (!this.url && noRelay()) {
       this.state = { ...this.state, status: "offline" };
       this.events.notice("error", "needServer");
       this.events.change();
@@ -150,6 +163,12 @@ export class NetClient {
         s.id = m.id;
         s.status = "connected";
         break;
+      case "city":
+        this.events.city?.(m.city, m.composure, m.xp);
+        return;
+      case "fx":
+        this.events.fx?.(m.fx);
+        return;
       case "joined":
         s.room = m.code;
         s.isPublic = m.public;

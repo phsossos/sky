@@ -26,6 +26,14 @@ export function Hud({ data, t, room, ping }: { data: HudData; t: T; room: string
       if (b.minY > 1 || Math.abs(b.minX - data.x) > 340 || Math.abs(b.minZ - data.z) > 340) continue;
       c.fillRect(b.minX, b.minZ, b.maxX - b.minX, b.maxZ - b.minZ);
     }
+    for (const e of data.events) {
+      c.fillStyle = e.phase === "active" ? "#ff5a3c" : "#7dffa0";
+      c.beginPath();
+      // off-map incidents stay pinned to the rim
+      const d = Math.hypot(e.x - data.x, e.z - data.z), k = d > 240 ? 240 / d : 1;
+      c.arc(data.x + (e.x - data.x) * k, data.z + (e.z - data.z) * k, 16, 0, Math.PI * 2);
+      c.fill();
+    }
     for (const o of data.others) {
       c.fillStyle = "#ffb12b";
       c.beginPath();
@@ -43,11 +51,34 @@ export function Hud({ data, t, room, ping }: { data: HudData; t: T; room: string
 
   return (
     <div className="hud">
-      <div className={`reticle ${data.canSwing ? "ready" : ""}`} />
+      <div className={`reticle ${data.canSwing ? "ready" : "none"}`} />
+      {!data.canSwing && !data.swinging && data.altitude > 3 && <div className="no-anchor">{t("noAnchorMark")}</div>}
+      {data.warning && <div className="warning">{t("danger")}</div>}
+      <div className="incidents">
+        {data.events.map((e) => (
+          <div key={e.id} className={`incident ${e.phase}`}>
+            <i style={{ transform: `rotate(${-e.bearing}rad)` }}>▲</i>
+            <span>
+              <b>{t(e.type)}</b>
+              <small>
+                {e.dist} m{Math.abs(e.bearing) > 2.2 ? ` · ${t("behind")}` : ""}
+                {e.phase === "secured" ? ` · ${t("secured")}` : e.phase === "failed" ? ` · ${t("failed")}` : e.police ? ` · ${t("police")}` : ""}
+              </small>
+            </span>
+          </div>
+        ))}
+      </div>
+      {(data.composure < 99 || data.combat) && (
+        <div className="composure">
+          <small>{t("composure")}</small>
+          <i><b style={{ width: `${data.composure}%` }} /></i>
+        </div>
+      )}
       <div className="stats">
         <span><small>{t("speed")}</small>{data.speed} km/h</span>
         <span><small>{t("altitude")}</small>{data.altitude} m</span>
         <span><small>{t("glimmers")}</small>{data.glimmers}/{data.total}</span>
+        <span><small>{t("rep")}</small>{data.xp} XP</span>
       </div>
       <canvas ref={map} width={168} height={168} className="minimap" />
       <div className="net-tag">{data.fps} FPS{room ? ` · ${room} · ${ping} ms` : ""}</div>

@@ -2,7 +2,7 @@
  * First-person pose library, authored for the RIGHT arm in camera space
  * (camera looks -Z, +Y up, +X right). The left arm mirrors it.
  */
-import type { V3 } from "./handGeometry";
+export type V3 = [number, number, number];
 
 export interface ArmPose {
   wrist: V3;
@@ -43,6 +43,8 @@ export const POSES = {
   swingFree: pose([0.25, -0.2, -0.37], [0.06, 0.3, -0.95], [0.6, 0.78, 0.18], [0.39, -0.42, -0.12], CURLS.reach, 0.6),
   release: pose([0.27, -0.17, -0.38], [0.2, 0.3, -0.93], [0.3, 0.92, 0.25], [0.44, -0.37, -0.14], CURLS.open, 1),
   punch: pose([0.07, -0.11, -0.52], [-0.12, 0.08, -0.99], [0.35, 0.93, 0.1], [0.2, -0.3, -0.26], CURLS.fist),
+  windup: pose([0.25, -0.05, -0.3], [-0.2, 0.75, -0.62], [0.75, 0.4, 0.5], [0.42, -0.3, 0.02], CURLS.fist),
+  slam: pose([0.08, -0.17, -0.55], [-0.1, -0.15, -0.98], [0.25, 0.96, -0.1], [0.24, -0.3, -0.25], CURLS.fist),
   guard: pose([0.18, -0.2, -0.33], [-0.3, 0.7, -0.65], [0.8, 0.45, 0.4], [0.3, -0.42, -0.14], CURLS.fist),
   trick: pose([0.3, -0.06, -0.38], [0.5, 0.55, -0.67], [-0.2, 0.75, 0.62], [0.42, -0.32, -0.14], CURLS.open, 1),
   interact: pose([0.07, -0.13, -0.46], [-0.2, 0.18, -0.96], [0.15, 0.99, 0.05], [0.24, -0.36, -0.2], CURLS.reach, 0.3),

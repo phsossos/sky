@@ -1,3 +1,4 @@
+import { ACTIONS, CityDirector } from "./incidents";
 import { MOVE_STATES, SUIT_IDS, type ClientMsg, type PlayerInfo, type ServerMsg, type SuitId, type Vec3T } from "./protocol";
 
 export const MAX_PLAYERS = 12;
@@ -17,12 +18,17 @@ interface Session {
   send: ((m: ServerMsg) => void) | null;
   budget: number;
   budgetAt: number;
+  /** reputation earned in this session; survives reconnects */
+  xp: number;
 }
 
 interface Room {
   code: string;
   public: boolean;
   members: Set<string>;
+  director: CityDirector;
+  lastStep: number;
+  ticks: number;
 }
 
 const rnd = (n: number, abc = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789") => {
@@ -80,6 +86,7 @@ export class RoomHub {
       send,
       budget: 60,
       budgetAt: now,
+      xp: 0,
       info: {
         id, name: cleanName(m.name), suit: cleanSuit(m.suit), away: false,
         p: [...SPAWN], v: [0, 0, 0], yaw: 0, pitch: 0, st: "idle", anchor: null, hand: 1,
@@ -123,7 +130,8 @@ export class RoomHub {
         this.leave(s);
         let code = rnd(5);
         while (this.rooms.has(code)) code = rnd(5);
-        const room: Room = { code, public: !!m.public, members: new Set() };
+        const director = new CityDirector(1 + globalThis.crypto.getRandomValues(new Uint32Array(1))[0] % 100000);
+        const room: Room = { code, public: !!m.public, members: new Set(), director, lastStep: now, ticks: 0 };
         this.rooms.set(code, room);
         return this.enter(s, room);
       }
@@ -138,6 +146,13 @@ export class RoomHub {
       case "leave":
         this.leave(s);
         return this.to(s, { t: "left" });
+      case "act": {
+        const room = s.room ? this.rooms.get(s.room) : undefined;
+        if (!room || !ACTIONS.includes(m.kind)) return this.to(s, { t: "error", code: "bad_message" });
+        // positions come from the server's own validated record, never from the action message
+        if (room.director.act({ id: s.id, pos: s.info.p }, m.kind, num(m.target) ? m.target : undefined)) this.flush(room);
+        return;
+      }
       case "suit":
         s.info.suit = cleanSuit(m.suit);
         return;
@@ -193,6 +208,7 @@ export class RoomHub {
       players: [...room.members].map((i) => this.sessions.get(i)!.info),
       spawn: s.info.p,
     });
+    this.sendCity(s, room);
   }
 
   private leave(s: Session) {
@@ -201,6 +217,7 @@ export class RoomHub {
     s.room = null;
     if (!room) return;
     room.members.delete(s.id);
+    room.director.drop(s.id);
     this.broadcast(room, { t: "player_leave", id: s.id });
     if (room.members.size === 0) this.rooms.delete(room.code);
   }
@@ -214,6 +231,21 @@ export class RoomHub {
       const s = this.sessions.get(i);
       if (s && i !== except) this.to(s, m);
     }
+  }
+
+  private sendCity(s: Session, room: Room) {
+    this.to(s, { t: "city", city: room.director.view(), composure: Math.round(room.director.composure(s.id)), xp: s.xp });
+  }
+
+  /** Deliver combat results and rewards exactly once. */
+  private flush(room: Room) {
+    const fx = room.director.drain();
+    if (!fx.length) return;
+    for (const f of fx) if (f.kind === "reward") {
+      const s = this.sessions.get(f.to);
+      if (s) s.xp += f.xp;
+    }
+    this.broadcast(room, { t: "fx", fx });
   }
 
   /** Socket dropped: keep the slot for RESUME_MS so the client can resume. */
@@ -240,6 +272,15 @@ export class RoomHub {
     for (const room of this.rooms.values()) {
       const players = [...room.members].map((i) => this.sessions.get(i)!.info);
       this.broadcast(room, { t: "snapshot", time: now, players });
+      const dt = Math.min(0.25, Math.max(0, (now - room.lastStep) / 1000));
+      room.lastStep = now;
+      // away players are neither targets nor spawn anchors
+      room.director.step(dt, players.filter((p) => !p.away).map((p) => ({ id: p.id, pos: p.p })));
+      this.flush(room);
+      if (++room.ticks % 2 === 0) for (const i of room.members) {
+        const s = this.sessions.get(i);
+        if (s) this.sendCity(s, room);
+      }
     }
   }
 

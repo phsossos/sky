@@ -1,101 +1,91 @@
 import * as THREE from "three";
 import type { MoveState, SuitId } from "@/shared/protocol";
-import { basisQuat, createSolution, solveArm } from "./armSolver";
-import { buildHandGeometry, fingerLayout, handBones, type HandGeometry, type V3 } from "./handGeometry";
-import { POSES, type ArmPose, type PoseName } from "./handPoses";
+import { handFrame } from "./animator";
+import { BONE, heroArmGeometry, skinned, variantInfo } from "./human";
+import { POSES, type ArmPose, type PoseName, type V3 } from "./handPoses";
 import { applySuit, createSuitMaterial, type SuitUniforms } from "./suitMaterial";
 
-export function toBufferGeometry(g: HandGeometry) {
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute("position", new THREE.BufferAttribute(g.positions, 3));
-  geo.setAttribute("normal", new THREE.BufferAttribute(g.normals, 3));
-  geo.setAttribute("patternPos", new THREE.BufferAttribute(g.patternPos, 3));
-  geo.setAttribute("patternNormal", new THREE.BufferAttribute(g.patternNormal, 3));
-  geo.setAttribute("region", new THREE.BufferAttribute(g.region, 2));
-  geo.setAttribute("skinIndex", new THREE.BufferAttribute(g.skinIndex, 4));
-  geo.setAttribute("skinWeight", new THREE.BufferAttribute(g.skinWeight, 4));
-  geo.setIndex(new THREE.BufferAttribute(g.indices, 1));
-  return geo;
-}
+/** Same safety limit the original solver used: the glove can never fold back over the forearm. */
+export const MAX_WRIST_BEND = 1.15;
 
-/** One skinned arm: 19 bones, pose targets are damped every frame so nothing can snap. */
+const basis = (dir: THREE.Vector3, up: THREE.Vector3, out: THREE.Quaternion) => {
+  const x = bx.copy(dir).normalize();
+  const y = by.copy(up).addScaledVector(x, -up.dot(x));
+  if (y.lengthSq() < 1e-6) y.set(0, 1, 0).addScaledVector(x, -x.y);
+  y.normalize();
+  return out.setFromRotationMatrix(bm.makeBasis(x, y, bz.crossVectors(x, y)));
+};
+const bx = new THREE.Vector3(), by = new THREE.Vector3(), bz = new THREE.Vector3(), bm = new THREE.Matrix4();
+
+/**
+ * Two-bone IK for the hero's own arm. Everything is solved in model space (+Z forward);
+ * pose targets arrive in camera space and are rotated half a turn about Y.
+ */
 export class Arm {
   readonly group = new THREE.Group();
-  readonly bones: THREE.Bone[] = [];
+  readonly bones: THREE.Bone[];
   readonly mesh: THREE.SkinnedMesh;
   readonly uniforms: SuitUniforms;
   readonly emitter = new THREE.Object3D();
+  /** last solved values, in camera space, for tests and debugging */
+  readonly solved = { shoulder: new THREE.Vector3(), elbow: new THREE.Vector3(), wrist: new THREE.Vector3(), bend: 0, l1: 0, l2: 0 };
   private wrist = new THREE.Vector3();
   private handQ = new THREE.Quaternion();
   private elbow = new THREE.Vector3();
   private curls: number[] = new Array(15).fill(0.3);
-  private spread = 0;
-  private solution = createSolution();
-  private curlAxes: THREE.Vector3[] = [];
+  private frame: ReturnType<typeof handFrame>;
+  private restUpper = new THREE.Quaternion();
+  private restFore = new THREE.Quaternion();
+  private restHand = new THREE.Quaternion();
+  private clavicle: THREE.Vector3;
   private tq = new THREE.Quaternion();
-  private sq = new THREE.Quaternion();
+  private q1 = new THREE.Quaternion();
+  private q2 = new THREE.Quaternion();
   private v1 = new THREE.Vector3();
   private v2 = new THREE.Vector3();
+  private dir = new THREE.Vector3();
+  private up = new THREE.Vector3();
   private initialised = false;
+  private suffix: "l" | "r";
 
-  constructor(readonly side: 1 | -1, suit: SuitId, cell?: number) {
-    const geo = toBufferGeometry(buildHandGeometry(side, cell));
+  constructor(readonly side: 1 | -1, suit: SuitId) {
+    this.suffix = side === -1 ? "l" : "r";
     const { material, uniforms } = createSuitMaterial(suit);
     this.uniforms = uniforms;
-    const defs = handBones(side);
-    for (const d of defs) {
-      const b = new THREE.Bone();
-      b.name = d.name;
-      const p = d.parent >= 0 ? defs[d.parent].pos : [0, 0, 0];
-      b.position.set(d.pos[0] - p[0], d.pos[1] - p[1], d.pos[2] - p[2]);
-      if (d.parent >= 0) this.bones[d.parent].add(b);
-      this.bones.push(b);
-    }
-    this.mesh = new THREE.SkinnedMesh(geo, material);
-    this.mesh.add(this.bones[0]);
-    this.mesh.updateMatrixWorld(true);
-    this.mesh.bind(new THREE.Skeleton(this.bones));
+    const built = skinned(heroArmGeometry(this.suffix), material, 0);
+    this.bones = built.bones;
+    this.mesh = built.mesh;
     this.mesh.frustumCulled = false;
+    this.group.rotation.y = Math.PI;
     this.group.add(this.mesh);
-
-    fingerLayout(side).forEach((f, i) => {
-      const dir = new THREE.Vector3(...f.dir);
-      const toward = i === 0 ? new THREE.Vector3(0.62 * side, -0.78, -0.05) : new THREE.Vector3(0, -1, 0);
-      this.curlAxes.push(new THREE.Vector3().crossVectors(dir, toward).normalize());
-    });
-
-    this.buildEmitter(side);
+    const heads = variantInfo(0).heads;
+    const at = (n: string) => new THREE.Vector3(...(heads[BONE[`${n}_${this.suffix}`]] as unknown as [number, number, number]));
+    const s = at("upperarm"), e = at("lowerarm"), w = at("hand");
+    this.clavicle = at("clavicle");
+    this.solved.l1 = e.distanceTo(s);
+    this.solved.l2 = w.distanceTo(e);
+    this.frame = handFrame(0, this.suffix);
+    basis(e.clone().sub(s), new THREE.Vector3(0, 0, -1), this.restUpper).invert();
+    basis(w.clone().sub(e), this.frame.dorsal, this.restFore).invert();
+    basis(this.frame.dir, this.frame.dorsal, this.restHand).invert();
+    this.buildEmitter();
   }
 
-  /** Wrist-mounted line emitter: strap plus a low-profile nozzle on the inner wrist. */
-  private buildEmitter(side: 1 | -1) {
+  /** Wrist-mounted line emitter on the inner wrist. */
+  private buildEmitter() {
     const metal = new THREE.MeshStandardMaterial({ color: 0x20252c, roughness: 0.32, metalness: 0.85 });
     const trim = new THREE.MeshStandardMaterial({ color: 0xc9a227, roughness: 0.25, metalness: 0.9 });
+    const palm = this.frame.dorsal.clone().negate();
     const g = new THREE.Group();
-    const strap = new THREE.Mesh(new THREE.TorusGeometry(0.0289, 0.0024, 10, 48), metal);
-    strap.scale.set(1.02, 0.775, 1.8);
-    g.add(strap);
-    const shape = new THREE.Shape();
-    shape.moveTo(-0.011, 0.016);
-    shape.quadraticCurveTo(0, 0.022, 0.011, 0.016);
-    shape.lineTo(0.007, -0.018);
-    shape.quadraticCurveTo(0, -0.023, -0.007, -0.018);
-    shape.closePath();
-    const pod = new THREE.Mesh(
-      new THREE.ExtrudeGeometry(shape, { depth: 0.006, bevelThickness: 0.0025, bevelSize: 0.0022, bevelSegments: 3 }),
-      metal,
-    );
-    pod.rotation.x = Math.PI / 2;
-    pod.position.set(0, -0.021, 0.012);
-    g.add(pod);
-    const nozzle = new THREE.Mesh(new THREE.CylinderGeometry(0.0032, 0.0046, 0.012, 16), trim);
-    nozzle.rotation.x = -Math.PI / 2;
-    nozzle.position.set(0, -0.0262, -0.011);
-    g.add(nozzle);
-    g.position.set(0, 0, 0.006);
-    this.emitter.position.set(0.001 * side, -0.027, -0.016);
-    // wrist = hand bone, so the device follows the glove exactly
-    this.bones[3].add(g, this.emitter);
+    const pod = new THREE.Mesh(new THREE.CapsuleGeometry(0.008, 0.028, 4, 10), metal);
+    pod.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), this.frame.dir);
+    const nozzle = new THREE.Mesh(new THREE.CylinderGeometry(0.0028, 0.0042, 0.012, 12), trim);
+    nozzle.quaternion.copy(pod.quaternion);
+    nozzle.position.copy(this.frame.dir).multiplyScalar(0.024);
+    g.add(pod, nozzle);
+    g.position.copy(palm).multiplyScalar(0.031).addScaledVector(this.frame.dir, -0.012);
+    this.emitter.position.copy(g.position).addScaledVector(this.frame.dir, 0.034);
+    this.bones[BONE[`hand_${this.suffix}`]].add(g, this.emitter);
   }
 
   setSuit(id: SuitId) {
@@ -109,30 +99,62 @@ export class Arm {
     const s = this.side;
     this.v1.set(pose.wrist[0] * s * aspectScale, pose.wrist[1], pose.wrist[2]);
     this.wrist.lerp(this.v1, k);
-    basisQuat(this.v1.set(pose.dir[0] * s, pose.dir[1], pose.dir[2]), this.v2.set(pose.up[0] * s, pose.up[1], pose.up[2]), this.tq);
-    this.handQ.slerp(this.tq, k);
     this.v1.set(pose.elbow[0] * s * aspectScale, pose.elbow[1], pose.elbow[2]);
     this.elbow.lerp(this.v1, k);
+    basis(this.v1.set(pose.dir[0] * s, pose.dir[1], pose.dir[2]), this.v2.set(pose.up[0] * s, pose.up[1], pose.up[2]), this.tq);
+    this.handQ.slerp(this.tq, k);
     const kf = 1 - Math.exp(-16 * dt);
     for (let i = 0; i < 15; i++) this.curls[i] += (pose.curls[Math.floor(i / 3)][i % 3] - this.curls[i]) * kf;
-    this.spread += (pose.spread - this.spread) * kf;
 
-    const sol = solveArm(this.wrist, this.handQ, this.elbow, this.v2.set(0.45 * s, 0.9, 0.1), this.solution);
-    this.bones[0].position.copy(sol.root);
-    this.bones[0].quaternion.copy(sol.rootQuat);
-    this.bones[1].quaternion.copy(sol.twistA);
-    this.bones[2].quaternion.copy(sol.twistB);
-    this.bones[3].quaternion.copy(sol.hand);
-    for (let f = 0; f < 5; f++) {
-      // fan fingers apart about the dorsal axis (negative yaw moves a finger toward +x)
-      const fan = f === 0 ? 0.28 : (f - 2.5) * 0.085;
-      this.sq.setFromAxisAngle(this.v1.set(0, 1, 0), (f === 0 ? 1 : -1) * fan * this.spread * s);
-      for (let j = 0; j < 3; j++) {
-        const bone = this.bones[4 + f * 3 + j];
-        bone.quaternion.setFromAxisAngle(this.curlAxes[f], this.curls[f * 3 + j]);
-        if (j === 0) bone.quaternion.premultiply(this.sq);
-      }
+    const { l1, l2 } = this.solved;
+    const W = this.solved.wrist.copy(this.wrist);
+    const S = this.solved.shoulder.set(s * 0.21, -0.27, 0.05);
+    // the shoulder is off screen, so it may slide to keep the wrist exactly on target
+    const toW = this.v1.copy(W).sub(S);
+    let d = toW.length();
+    const maxD = (l1 + l2) * 0.985, minD = (l1 + l2) * 0.62;
+    if (d > maxD || d < minD) {
+      const want = d > maxD ? maxD : minD;
+      S.copy(W).addScaledVector(toW, -want / d);
+      d = want;
     }
+    const axis = this.v1.copy(W).sub(S).normalize();
+    const a = (l1 * l1 - l2 * l2 + d * d) / (2 * d);
+    const h = Math.sqrt(Math.max(0, l1 * l1 - a * a));
+    const pole = this.v2.copy(this.elbow).sub(S);
+    pole.addScaledVector(axis, -pole.dot(axis)).normalize();
+    const E = this.solved.elbow.copy(S).addScaledVector(axis, a).addScaledVector(pole, h);
+
+    // hand frame in camera space, with the wrist bend clamped toward the forearm
+    const fore = this.v1.copy(W).sub(E).normalize();
+    basis(this.dir.copy(fore), this.up.set(0, 1, 0), this.q1);
+    this.dir.set(1, 0, 0).applyQuaternion(this.handQ);
+    this.up.set(0, 1, 0).applyQuaternion(this.handQ);
+    const bend = fore.angleTo(this.dir);
+    if (bend > MAX_WRIST_BEND) {
+      this.q1.setFromUnitVectors(this.dir, fore);
+      this.q2.identity().slerp(this.q1, (bend - MAX_WRIST_BEND) / bend);
+      this.dir.applyQuaternion(this.q2);
+      this.up.applyQuaternion(this.q2);
+    }
+    this.solved.bend = Math.min(bend, MAX_WRIST_BEND);
+
+    // camera -> model space
+    const m = (v: THREE.Vector3) => v.set(-v.x, v.y, -v.z);
+    const Sm = m(S.clone()), Em = m(E.clone()), Wm = m(W.clone());
+    const dirM = m(this.dir.clone()), upM = m(this.up.clone());
+    const qu = basis(this.v1.copy(Em).sub(Sm), this.v2.set(-0.4 * s, -0.5, -0.75), this.q1).multiply(this.restUpper).clone();
+    // forearm roll follows the back of the hand, so the wrist never candy-wraps
+    const qf = basis(this.v1.copy(Wm).sub(Em), upM, this.q1).multiply(this.restFore).clone();
+    const qh = basis(dirM, upM, this.q1).multiply(this.restHand).clone();
+    const b = this.bones;
+    b[BONE[`upperarm_${this.suffix}`]].position.copy(Sm).sub(this.clavicle);
+    b[BONE[`upperarm_${this.suffix}`]].quaternion.copy(qu);
+    b[BONE[`lowerarm_${this.suffix}`]].quaternion.copy(qu).invert().multiply(qf);
+    b[BONE[`hand_${this.suffix}`]].quaternion.copy(qf).invert().multiply(qh);
+    this.frame.fingers.forEach((f, i) => {
+      for (let j = 0; j < 3; j++) b[BONE[`${f.name}_0${j + 1}_${this.suffix}`]].quaternion.setFromAxisAngle(f.axis, this.curls[i * 3 + j] * (i === 0 ? 0.7 : 1));
+    });
   }
 }
 
@@ -147,6 +169,10 @@ export interface ArmsState {
   castR: number;
   punch: number;
   punchHand: 0 | 1;
+  /** remaining time of a heavy two-handed strike */
+  heavy?: number;
+  /** suspects close by: keep the fists up */
+  ready?: boolean;
   trick: number;
   interact: number;
   landing: number;
@@ -194,6 +220,7 @@ export class Arms {
       else if (s.state === "wall" || s.state === "wallrun") name = "wall";
       else if (s.state === "zip") name = "zip";
       else if (s.state === "perch") name = "perch";
+      if (s.ready && (name === "idle" || name === "walk" || name === "sprint")) name = "guard";
       if (s.released > 0) name = "release";
       if (s.landing > 0) { name = "land"; rate = 16; }
       if (s.trick > 0) name = "trick";
@@ -201,6 +228,7 @@ export class Arms {
       const casting = idx === 0 ? s.castL : s.castR;
       if (casting > 0) { name = s.castL > 0 && s.castR > 0 ? "castBoth" : "cast"; rate = 22; }
       if (s.punch > 0) { name = idx === s.punchHand ? "punch" : "guard"; rate = 24; }
+      if ((s.heavy ?? 0) > 0) { name = s.heavy! > 0.3 ? "windup" : "slam"; rate = 24; }
       if (this.override) name = this.override;
 
       const p = clonePose(POSES[name]);

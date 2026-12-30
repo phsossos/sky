@@ -12,7 +12,9 @@ const place = (s: Settings, id: Id) => {
   return { right: `${l.x}%`, bottom: `${l.y}%`, width: l.size, height: l.size, opacity: s.touchOpacity };
 };
 
-export function TouchControls({ engine, settings, t }: { engine: Engine; settings: Settings; t: T }) {
+const COMBAT: TouchButton[] = ["punch", "heavy", "dodge", "web"];
+
+export function TouchControls({ engine, settings, t, combat }: { engine: Engine; settings: Settings; t: T; combat: boolean }) {
   const [knob, setKnob] = useState({ x: 0, y: 0 });
   const stickId = useRef<number | null>(null);
   const lookId = useRef<{ id: number; x: number; y: number } | null>(null);
@@ -23,14 +25,13 @@ export function TouchControls({ engine, settings, t }: { engine: Engine; setting
     let y = (e.clientY - r.top - r.height / 2) / (r.height * 0.36);
     const l = Math.hypot(x, y);
     if (l > 1) { x /= l; y /= l; }
-    engine.touch.x = x;
-    engine.touch.y = -y;
+    engine.setStick(x, -y);
     setKnob({ x, y });
   };
   const endStick = (e: RPE) => {
     if (e.pointerId !== stickId.current) return;
     stickId.current = null;
-    engine.touch.x = engine.touch.y = 0;
+    engine.setStick(0, 0);
     setKnob({ x: 0, y: 0 });
   };
 
@@ -68,10 +69,11 @@ export function TouchControls({ engine, settings, t }: { engine: Engine; setting
       >
         <i style={{ transform: `translate(${knob.x * 34}px, ${knob.y * 34}px)` }} />
       </div>
-      {TOUCH_BUTTONS.map((b) => (
+      {/* combat actions only appear near suspects, keeping the screen clear while travelling */}
+      {TOUCH_BUTTONS.filter((b) => combat || b === "punch" || !COMBAT.includes(b)).map((b) => (
         <button
           key={b}
-          className={`tbtn ${b}`}
+          className={`tbtn ${b} ${COMBAT.includes(b) ? "fight" : ""}`}
           style={place(settings, b)}
           onPointerDown={(e) => {
             e.currentTarget.setPointerCapture(e.pointerId);

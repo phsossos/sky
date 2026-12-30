@@ -27,7 +27,7 @@ function Range({ value, min, max, step, onChange, show }: { value: number; min: 
 export function ControlsList({ t }: { t: T }) {
   const rows: [string, Key][] = [
     ["W A S D", "kMove"], ["Mouse", "kLook"], ["LMB / RMB · Q / R", "kSwing"], ["Space", "kJump"], ["Shift", "kSprint"],
-    ["F", "kZip"], ["G", "kBoth"], ["E", "kWall"], ["V", "kPunch"], ["T", "kTrick"], ["Esc / P", "kPause"],
+    ["F", "kZip"], ["G", "kBoth"], ["E", "kWall"], ["V", "kLight"], ["B", "kHeavy"], ["C", "kDodge"], ["X", "kWeb"], ["T", "kTrick"], ["Esc / P", "kPause"],
   ];
   return (
     <dl className="keys">
@@ -94,6 +94,9 @@ export function SettingsPanel({ settings: s, t, onChange, onEditLayout, onFullsc
           <>
             <Row label={t("sensitivity")}><Range min={0.2} max={3} step={0.1} value={s.sensitivity} onChange={(v) => set("sensitivity", v)} /></Row>
             <Row label={t("invertY")}>{check(s.invertY, (v) => set("invertY", v))}</Row>
+            <Row label={t("swingMode")}>{select(s.swingMode, [["assisted", t("assisted")], ["advanced", t("advanced")]], (v) => set("swingMode", v as Settings["swingMode"]))}</Row>
+            <Row label={t("swingToggle")}>{check(s.swingToggle, (v) => set("swingToggle", v))}</Row>
+            <Row label={t("cameraShake")}><Range min={0} max={1} step={0.1} value={s.cameraShake} onChange={(v) => set("cameraShake", v)} /></Row>
             <ControlsList t={t} />
           </>
         )}
