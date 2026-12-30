@@ -79,15 +79,28 @@ export default function GameApp() {
             }
           },
           pause: () => {
-            if (screenRef.current === "play") { e.setPaused(true); setScreen("pause"); }
-            else if (screenRef.current === "pause") { e.setPaused(false); setScreen("play"); }
+            // Engine may emit callbacks from inside its constructor. Do not close
+            // over `e` here: the const is still in its temporal dead zone until
+            // `new Engine(...)` returns.
+            const current = engineRef.current;
+            if (!current) return;
+            if (screenRef.current === "play") { current.setPaused(true); setScreen("pause"); }
+            else if (screenRef.current === "pause") { current.setPaused(false); setScreen("play"); }
           },
-          net: () => setNet({ ...e.net.state }),
+          net: () => {
+            // NetClient.connect() runs during Engine construction and may notify
+            // before engineRef is assigned. The initial state is copied below.
+            const current = engineRef.current;
+            if (current) setNet({ ...current.net.state });
+          },
           netNotice: (kind, detail) =>
             notify(kind === "error" ? tr()(detail as Key) : `${detail} ${tr()(kind === "player_join" ? "joinedRoom" : "leftRoom")}`),
         });
         engineRef.current = e;
         setEngine(e);
+        // Capture the initial connection state after the constructor completes.
+        // The constructor's earliest NetClient callback is intentionally ignored.
+        setNet({ ...e.net.state });
         e.refreshProfile();
         setScreen("menu");
         if (new URLSearchParams(location.search).has("qa")) (window as unknown as { __game: Engine }).__game = e;
