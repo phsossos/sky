@@ -35,3 +35,9 @@ Screenshots in `docs/screenshots/` were staged with QA hooks (`?qa=1`): level an
 - Ordinary civilians and traffic are local to each player. Distant pedestrians are low-detail instances.
 - Aliens use direct steering, not pathfinding; they are built for the open park arenas.
 - One server instance only; rooms and live events are lost on restart (profiles are not).
+
+
+## Render single-service packaging revision
+- The Render Blueprint now builds the Vite frontend into `dist/` and starts one Node process that serves both the website and `/ws` WebSocket endpoint.
+- Same-origin WebSocket URL selection, static asset serving, SPA fallback and `/health` readiness checks were added.
+- The Render YAML and `package.json` were parsed/validated locally. A full dependency install and Vite production build were **not verified in this environment** because `npm install` timed out while reaching the package registry. Confirm the Render build log after pushing this revision.

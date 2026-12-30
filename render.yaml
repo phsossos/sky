@@ -3,17 +3,12 @@ services:
     name: skythread-server
     runtime: node
     plan: free
-    # rooms live in memory, so run exactly one instance
     numInstances: 1
-    buildCommand: npm ci --include=dev
-    startCommand: node --import tsx server/index.ts
+    buildCommand: npm install --package-lock=false --include=dev --no-audit --no-fund && npm run build
+    startCommand: npm start
     healthCheckPath: /health
     envVars:
       - key: NODE_VERSION
         value: "22"
-      - key: ALLOWED_ORIGINS
-        sync: false
-      # PostgreSQL connection string for persistent progression (see docs/DEPLOY.md).
-      # Without it progress goes to a local file, which Render erases on every deploy.
       - key: DATABASE_URL
         sync: false

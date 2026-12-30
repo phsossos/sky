@@ -40,7 +40,14 @@ function env(read: () => string | undefined, fallback: string) {
 }
 const noRelay = () => env(() => process.env.NEXT_PUBLIC_NO_RELAY, "1");
 
-export const defaultWsUrl = () => env(() => process.env.NEXT_PUBLIC_WS_URL, "");
+function sameOriginWebSocketUrl() {
+  if (typeof window === "undefined") return "";
+  const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+  return `${protocol}//${window.location.host}/ws`;
+}
+
+/** Prefer an explicit override; otherwise connect to this Render service's own /ws endpoint. */
+export const defaultWsUrl = () => env(() => process.env.NEXT_PUBLIC_WS_URL, "") || sameOriginWebSocketUrl();
 
 /** WebSocket when a server URL is configured, otherwise the same protocol over HTTP polling. */
 export class NetClient {

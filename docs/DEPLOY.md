@@ -1,44 +1,55 @@
-# Deployment: Netlify (frontend) + Render (multiplayer server)
+# Deploy SKYTHREAD on Render (website + multiplayer together)
 
-Push the repository to GitHub, then do the steps in this order.
+This configuration runs the browser game and the multiplayer WebSocket server in **one Render Web Service**. Netlify is not required.
 
-## 1. Render: WebSocket server
+## 1. Push the project to GitHub
 
-1. Render dashboard → **New → Blueprint** → select the repository (`render.yaml` is picked up).
-   - Manual alternative: New Web Service, Node, build `npm ci --include=dev`, start `node --import tsx server/index.ts`, health check `/health`.
-2. Set `ALLOWED_ORIGINS` to your Netlify origin, e.g. `https://your-site.netlify.app` (comma-separate several). `*` allows any origin.
-3. Deploy, then open `https://<service>.onrender.com/health`. It should return `{"ok":true,...}`.
+Commit the complete repository, including `render.yaml`, `package.json`, `vite.config.ts`, `server/index.ts`, `src/` and `index.html`.
 
-Render provides `PORT`; the server binds `0.0.0.0:$PORT`. The WebSocket path is `/ws`.
+Do not restore an old `package-lock.json` from an earlier version of this project. This source package runs `npm install --package-lock=false` so a stale lockfile from an older iteration cannot interfere with the current `package.json`.
 
-Keep **one instance**: rooms are held in memory. A restart or redeploy clears all rooms. Free instances sleep when idle, so the first connection can take a while; the client keeps retrying.
+## 2. Create or update the Render service
 
-## 1b. PostgreSQL for progression
+1. Open Render Dashboard → **New** → **Blueprint**.
+2. Select the GitHub repository `phsossos/sky`.
+3. Render reads `render.yaml` and creates/updates the `skythread-server` Web Service.
+4. Check the service settings:
+   - Runtime: Node
+   - Build Command: `npm install --package-lock=false --include=dev --no-audit --no-fund && npm run build`
+   - Start Command: `npm start`
+   - Health Check Path: `/health`
+   - Instance count: one instance (room and world state are currently held in memory).
+5. Deploy the service.
 
-1. Create a PostgreSQL database (Render PostgreSQL, Neon, Supabase or similar).
-2. Set `DATABASE_URL` on the Render **server** service. Use the internal URL for Render PostgreSQL; external providers usually need `?sslmode=require`. Never put it in Netlify or any `NEXT_PUBLIC_`/`VITE_` variable.
-3. The table is created on first use from `drizzle/0001_player_progress.sql` (idempotent). To apply it by hand: `psql "$DATABASE_URL" -f drizzle/0001_player_progress.sql`.
-4. `/health` reports `"progress": "postgres"`. If it says `"file"`, the variable is missing and progress will be lost on the next deploy.
+The Node process serves both:
+- Website: `https://YOUR-SERVICE.onrender.com/`
+- Multiplayer WebSocket: `wss://YOUR-SERVICE.onrender.com/ws`
+- Health check: `https://YOUR-SERVICE.onrender.com/health`
 
-Note that free database tiers may expire or sleep; check your provider's terms.
+The frontend automatically derives the WebSocket URL from the same Render hostname. No Netlify URL or `VITE_WS_URL` is needed.
 
-Every single player now occupies a private room (limit 250 rooms). One small instance ran 20 simultaneous invasions at about 0.5 ms per tick on the test machine; load on a free plan has not been measured.
+## 3. Verify the deployment
 
-## 2. Netlify: frontend
+Open `https://YOUR-SERVICE.onrender.com/health`. A healthy service should return JSON with `ok: true` and `frontend: true`.
 
-1. **Add new site → Import** the repository (`netlify.toml` supplies the build command, publish directory `dist-netlify`, and SPA fallback).
-2. Add the environment variable `VITE_WS_URL=wss://<service>.onrender.com/ws`.
-3. Deploy. If you change the variable, redeploy: it is baked in at build time.
-4. Go back to Render and make sure `ALLOWED_ORIGINS` matches the final Netlify URL.
+Then open the root URL on two browsers/devices. Create a multiplayer room on one and join it from the other. Confirm that both clients connect and see each other.
 
-Players can also override the server URL in **Settings → Network**.
+If `/health` returns `frontend: false`, the Vite build did not generate `dist/index.html`; inspect the Render build log. If the page loads but multiplayer does not connect, inspect the browser console and Render logs for `/ws` errors.
 
-## Verify
+## 4. Player progression persistence
 
-Open the site on two devices, create a room on one, join with the code on the other.
+The game can start without a database, but the fallback JSON file is not durable on Render's default ephemeral filesystem. To keep levels, XP, skills and stats across restarts/redeploys:
 
-## Running the Next.js app instead
+1. Create a PostgreSQL database (Render PostgreSQL or another PostgreSQL provider).
+2. Copy its connection string into the Render Web Service environment variable `DATABASE_URL`.
+3. Redeploy the Web Service.
+4. Open `/health` and check that `progress` reports `postgres`.
 
-`npm run build && npm start` serves the same game. `DATABASE_URL` (PostgreSQL) serves `/api/health` and stores player progression. Without `NEXT_PUBLIC_WS_URL` multiplayer uses the in-process HTTP relay `/api/mp`, which works only on a single long-running instance and has higher latency.
+Never put `DATABASE_URL` in a browser-visible variable such as `VITE_*` or `NEXT_PUBLIC_*`.
 
-Nothing here has been deployed to your Netlify or Render accounts. The configuration was verified by building the static bundle and running the server locally.
+## 5. Important operational notes
+
+- Render provides `PORT`; the server listens on `0.0.0.0:$PORT`.
+- Keep one service instance while rooms and live event state are stored in memory. Multiple instances would create separate worlds unless shared state is introduced.
+- Free instances may sleep when idle; the first visit after inactivity can take longer while the service wakes.
+- This repository's Render configuration does not deploy automatically to an account you do not control. GitHub connection and deployment must be completed in your Render dashboard.
