@@ -1,13 +1,16 @@
 /** The hero seen from outside: main menu and other players in multiplayer. */
 import * as THREE from "three";
 import type { MoveState, SuitId } from "@/shared/protocol";
+import { CLIPS, isClip } from "./actions";
 import { HumanAnimator, type Anim } from "./animator";
 import { heroGeometry, skinned } from "./human";
 import { applySuit, createSuitMaterial, type SuitUniforms } from "./suitMaterial";
 
 const ANIM: Record<MoveState, Anim> = {
-  idle: "idle", walk: "walk", sprint: "run", jump: "jump", fall: "fall", land: "land", swing: "swing",
+  idle: "idle", walk: "walk", sprint: "run", jump: "jump", fall: "fall", swing: "swing",
   wall: "wall", wallrun: "wall", zip: "zip", punch: "punchR", trick: "trick", perch: "perch",
+  // every clip-driven state uses the clip of the same name
+  ...(Object.fromEntries(Object.keys(CLIPS).map((k) => [k, k])) as Record<keyof typeof CLIPS, Anim>),
 };
 
 export class HeroBody {
@@ -52,7 +55,7 @@ export class HeroBody {
     if (act && this.attackStart !== act.until) this.attackStart = act.until;
     this.dist += speed * dt * (speed > 8 ? 0.62 : 1);
     this.lastT = time;
-    const progress = act ? 1 - (act.until - time) / act.length : anim === "trick" ? Math.min(1, (time - this.stateStart) / 0.75) : anim === "punchR" ? ((time - this.stateStart) / 0.32) % 1 : 0;
+    const progress = act ? 1 - (act.until - time) / act.length : isClip(anim) ? Math.min(1, (time - this.stateStart) / CLIPS[anim].dur) : anim === "trick" ? Math.min(1, (time - this.stateStart) / 0.75) : anim === "punchR" ? ((time - this.stateStart) / 0.32) % 1 : 0;
     this.animator.update(dt, anim, this.lastT, { dist: this.dist, speed, hand, progress, seed: 1 });
   }
 }

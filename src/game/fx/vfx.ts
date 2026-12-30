@@ -117,7 +117,13 @@ export class Effects {
   private streaks: THREE.LineSegments;
   private rain: THREE.LineSegments;
   private rainTime = { value: 0 };
-  private readonly N = 240;
+  private readonly N = 900;
+  private sparkGeo = new THREE.BufferGeometry();
+  private sparkVel = new Float32Array(400 * 3);
+  private sparkLife = new Float32Array(400);
+  private sparkNext = 0;
+  private waves: { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; age: number; radius: number }[] = [];
+  private tint = new THREE.Color();
 
   constructor() {
     const g = new THREE.BufferGeometry();
@@ -166,6 +172,62 @@ export class Effects {
     this.group.add(this.dust, this.streaks, this.rain);
   }
 
+  /** coloured energy motes for abilities and web technology */
+  sparks(at: THREE.Vector3, count: number, color: number, power = 3, spread = 0.3) {
+    this.initExtras();
+    const p = this.sparkGeo.getAttribute("position") as THREE.BufferAttribute;
+    const c = this.sparkGeo.getAttribute("color") as THREE.BufferAttribute;
+    this.tint.set(color);
+    for (let k = 0; k < count; k++) {
+      const i = this.sparkNext++ % this.sparkLife.length;
+      p.setXYZ(i, at.x + (Math.random() - 0.5) * spread, at.y + (Math.random() - 0.5) * spread, at.z + (Math.random() - 0.5) * spread);
+      c.setXYZ(i, this.tint.r, this.tint.g, this.tint.b);
+      this.sparkVel.set([(Math.random() - 0.5) * power, (Math.random() - 0.3) * power, (Math.random() - 0.5) * power], i * 3);
+      this.sparkLife[i] = 0.25 + Math.random() * 0.45;
+    }
+    c.needsUpdate = p.needsUpdate = true;
+  }
+
+  /** an expanding ground ring */
+  shockwave(at: THREE.Vector3, radius: number, color = 0xe8d8bd) {
+    this.initExtras();
+    const w = this.waves.reduce((a, b) => (b.age > a.age ? b : a));
+    w.age = 0;
+    w.radius = radius;
+    w.mat.color.set(color);
+    w.mesh.position.copy(at).y += 0.15;
+  }
+
+  private initExtras() {
+    if (this.waves.length) return;
+    this.sparkGeo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(400 * 3).fill(-999), 3));
+    this.sparkGeo.setAttribute("color", new THREE.BufferAttribute(new Float32Array(400 * 3), 3));
+    const dot = document.createElement("canvas");
+    dot.width = dot.height = 32;
+    const g = dot.getContext("2d")!;
+    const fade = g.createRadialGradient(16, 16, 1, 16, 16, 15);
+    fade.addColorStop(0, "#fff");
+    fade.addColorStop(1, "#0000");
+    g.fillStyle = fade;
+    g.fillRect(0, 0, 32, 32);
+    const material = new THREE.PointsMaterial({ size: 0.16, map: new THREE.CanvasTexture(dot), vertexColors: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending });
+    // a mote drifting past the lens must never fill the screen
+    material.onBeforeCompile = (shader) => {
+      shader.vertexShader = shader.vertexShader.replace("#include <fog_vertex>", "#include <fog_vertex>\ngl_PointSize = min(gl_PointSize, 16.0);");
+    };
+    const points = new THREE.Points(this.sparkGeo, material);
+    points.frustumCulled = false;
+    this.group.add(points);
+    const geo = new THREE.RingGeometry(0.82, 1, 56).rotateX(-Math.PI / 2);
+    for (let i = 0; i < 5; i++) {
+      const mat = new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.visible = false;
+      this.group.add(mesh);
+      this.waves.push({ mesh, mat, age: 9, radius: 1 });
+    }
+  }
+
   burst(at: THREE.Vector3, count: number, power: number) {
     const p = this.dust.geometry.getAttribute("position") as THREE.BufferAttribute;
     for (let k = 0; k < count; k++) {
@@ -178,6 +240,24 @@ export class Effects {
   }
 
   update(dt: number, time: number, camera: THREE.Camera, velocity: THREE.Vector3, amount: number, rain: number) {
+    for (const w of this.waves) {
+      w.age += dt;
+      const u = w.age / 0.55;
+      w.mesh.visible = u < 1;
+      if (u >= 1) continue;
+      w.mesh.scale.setScalar(0.4 + w.radius * (1 - Math.pow(1 - u, 3)));
+      w.mat.opacity = 0.8 * (1 - u);
+    }
+    if (this.waves.length) {
+      const sp = this.sparkGeo.getAttribute("position") as THREE.BufferAttribute;
+      for (let i = 0; i < this.sparkLife.length; i++) {
+        if (this.sparkLife[i] <= 0) continue;
+        this.sparkLife[i] -= dt;
+        if (this.sparkLife[i] <= 0) sp.setXYZ(i, 0, -999, 0);
+        else sp.setXYZ(i, sp.getX(i) + this.sparkVel[i * 3] * dt, sp.getY(i) + this.sparkVel[i * 3 + 1] * dt, sp.getZ(i) + this.sparkVel[i * 3 + 2] * dt);
+      }
+      sp.needsUpdate = true;
+    }
     const p = this.dust.geometry.getAttribute("position") as THREE.BufferAttribute;
     for (let i = 0; i < this.N; i++) {
       if (this.dustLife[i] <= 0) continue;

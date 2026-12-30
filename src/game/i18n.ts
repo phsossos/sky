@@ -1,6 +1,9 @@
+import { rpgTable } from "./i18n-rpg";
+
 export type Lang = "en" | "vi";
 
 const table = {
+  ...rpgTable,
   heavy: ["Heavy", "Đòn mạnh"],
   dodge: ["Dodge", "Né"],
   web: ["Restrain", "Trói tơ"],

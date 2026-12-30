@@ -13,6 +13,17 @@ Render provides `PORT`; the server binds `0.0.0.0:$PORT`. The WebSocket path is 
 
 Keep **one instance**: rooms are held in memory. A restart or redeploy clears all rooms. Free instances sleep when idle, so the first connection can take a while; the client keeps retrying.
 
+## 1b. PostgreSQL for progression
+
+1. Create a PostgreSQL database (Render PostgreSQL, Neon, Supabase or similar).
+2. Set `DATABASE_URL` on the Render **server** service. Use the internal URL for Render PostgreSQL; external providers usually need `?sslmode=require`. Never put it in Netlify or any `NEXT_PUBLIC_`/`VITE_` variable.
+3. The table is created on first use from `drizzle/0001_player_progress.sql` (idempotent). To apply it by hand: `psql "$DATABASE_URL" -f drizzle/0001_player_progress.sql`.
+4. `/health` reports `"progress": "postgres"`. If it says `"file"`, the variable is missing and progress will be lost on the next deploy.
+
+Note that free database tiers may expire or sleep; check your provider's terms.
+
+Every single player now occupies a private room (limit 250 rooms). One small instance ran 20 simultaneous invasions at about 0.5 ms per tick on the test machine; load on a free plan has not been measured.
+
 ## 2. Netlify: frontend
 
 1. **Add new site → Import** the repository (`netlify.toml` supplies the build command, publish directory `dist-netlify`, and SPA fallback).
@@ -28,6 +39,6 @@ Open the site on two devices, create a room on one, join with the code on the ot
 
 ## Running the Next.js app instead
 
-`npm run build && npm start` serves the same game. `/api/health` needs `DATABASE_URL` (PostgreSQL); the game itself stores nothing in the database. Without `NEXT_PUBLIC_WS_URL` multiplayer uses the in-process HTTP relay `/api/mp`, which works only on a single long-running instance and has higher latency.
+`npm run build && npm start` serves the same game. `DATABASE_URL` (PostgreSQL) serves `/api/health` and stores player progression. Without `NEXT_PUBLIC_WS_URL` multiplayer uses the in-process HTTP relay `/api/mp`, which works only on a single long-running instance and has higher latency.
 
 Nothing here has been deployed to your Netlify or Render accounts. The configuration was verified by building the static bundle and running the server locally.

@@ -1,5 +1,6 @@
 /** Deterministic kinematic character controller: ground, air, line swing, wall crawl/run, zip. */
 import type { MoveState } from "../../shared/protocol";
+import { derive, emptyStats, type Mods } from "../../shared/rpg/defs";
 import { boxesNear, HALF, raycast, type Box, type City } from "../world/cityData";
 
 export type V = [number, number, number];
@@ -24,7 +25,15 @@ export interface Input {
   wall: boolean; // edge: grab / let go
   /** assisted swinging (default): forgiving targeting, buffering, chaining and steering */
   assist?: boolean;
+  /** edge: air dash / wall launch */
+  dash?: boolean;
+  /** edge: ultimate traversal */
+  skyrush?: boolean;
+  /** progression modifiers; omitted means an untrained hero */
+  mods?: Mods;
 }
+
+const BASE_MODS = derive({ skills: [], stats: emptyStats(), level: 1 });
 
 export interface Body {
   pos: V; // feet
@@ -45,6 +54,18 @@ export interface Body {
   buffer: number;
   /** delay before a held input re-attaches after an assisted auto-release */
   chain: number;
+  stamina: number;
+  /** air dashes spent since last touching something */
+  dashUsed: number;
+  dashCd: number;
+  /** seconds of Skyrush remaining */
+  rush: number;
+  rushCd: number;
+  recovered: boolean;
+  /** highest point since leaving the ground */
+  apex: number;
+  sinceSwing: number;
+  sinceWall: number;
 }
 
 export type GameEvent =
@@ -52,7 +73,12 @@ export type GameEvent =
   | { type: "release" }
   | { type: "noanchor" }
   | { type: "jump" }
-  | { type: "land"; speed: number }
+  | { type: "land"; speed: number; fall: number; horizontal: number; from: "air" | "swing" | "wall" }
+  | { type: "dash"; second: boolean }
+  | { type: "walllaunch" }
+  | { type: "recover" }
+  | { type: "skyrush" }
+  | { type: "tired" }
   | { type: "wallgrab" }
   | { type: "zip"; point: V }
   | { type: "respawn" };
@@ -60,7 +86,24 @@ export type GameEvent =
 export const createBody = (pos: V): Body => ({
   pos: [...pos], vel: [0, 0, 0], mode: "air", anchor: null, rope: 0, hand: 1, normal: [0, 0, 1],
   zipTarget: null, airTime: 0, wallRun: false, events: [], lastRoof: [...pos], swingHeld: false, cooldown: 0, buffer: 0, chain: 0,
+  stamina: 100, dashUsed: 0, dashCd: 0, rush: 0, rushCd: 0, recovered: false, apex: pos[1], sinceSwing: 9, sinceWall: 9,
 });
+
+export type Landing = "normal" | "run" | "heavy" | "hero" | "swing" | "wall" | "precision";
+
+/** Which landing to play. Depends on height, both speeds, how the hero arrived and what they are doing. */
+export function classifyLanding(l: {
+  speed: number; fall: number; horizontal: number; from: "air" | "swing" | "wall";
+  moving: boolean; brace: boolean; hero: boolean; precision: boolean;
+}): Landing {
+  if (l.hero && l.horizontal < 18 && (l.fall >= 18 || (l.brace && l.fall >= 5))) return "hero";
+  if (l.fall >= 15 || l.speed >= 29) return "heavy";
+  if (l.from === "swing" && l.horizontal > 7) return "swing";
+  if (l.from === "wall") return "wall";
+  if (l.horizontal >= 10 && l.moving) return "run";
+  if (l.precision && !l.moving && l.fall >= 3) return "precision";
+  return "normal";
+}
 
 export const forwardOf = (yaw: number, pitch: number): V => [
   -Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch),
@@ -72,11 +115,11 @@ export const groundHeight = (x: number) => (Math.abs(x) <= HALF + 4 || x > HALF 
  * Pick a line anchor. Assisted mode fans rays across a controlled cone and scores the hits
  * (high above, mid range, close to the aim); advanced mode only accepts what is under the crosshair.
  */
-export function findAnchor(city: City, pos: V, yaw: number, pitch: number, hand: 0 | 1, assist = true): V | null {
+export function findAnchor(city: City, pos: V, yaw: number, pitch: number, hand: 0 | 1, assist = true, range = LINE_RANGE, help = 1): V | null {
   const origin: V = [pos[0], pos[1] + CHEST, pos[2]];
   if (!assist) {
     for (const [dy, dp] of [[0, 0], [0.04, 0], [-0.04, 0], [0, 0.05], [0, -0.05]]) {
-      const hit = raycast(city, origin, forwardOf(yaw + dy, Math.max(-0.2, Math.min(1.45, pitch + dp))), LINE_RANGE);
+      const hit = raycast(city, origin, forwardOf(yaw + dy, Math.max(-0.2, Math.min(1.45, pitch + dp))), range);
       if (hit && hit.point[1] - origin[1] >= 3) return hit.point;
     }
     return null;
@@ -89,7 +132,7 @@ export function findAnchor(city: City, pos: V, yaw: number, pitch: number, hand:
   for (const cone of [[0, 0.14, -0.14, 0.32, -0.32, 0.55, -0.55], [0.82, -0.82, 1.15, -1.15]]) {
     for (const dy of cone) {
       for (const p of [aim, 0.55, 0.78, 1.0, 1.22, 0.32]) {
-        const hit = raycast(city, origin, forwardOf(yaw + dy * side, p), 115);
+        const hit = raycast(city, origin, forwardOf(yaw + dy * side, p), 115 * help);
         if (!hit) continue;
         const rise = hit.point[1] - origin[1];
         if (rise < 7) continue;
@@ -120,6 +163,78 @@ export function step(city: City, b: Body, input: Input, dt: number) {
   const wl = Math.hypot(wx, wz);
   if (wl > 1) { wx /= wl; wz /= wl; }
 
+  const m = input.mods ?? BASE_MODS;
+  b.dashCd = Math.max(0, b.dashCd - dt);
+  b.rushCd = Math.max(0, b.rushCd - dt);
+  b.sinceSwing = b.mode === "swing" ? 0 : b.sinceSwing + dt;
+  b.sinceWall = b.mode === "wall" ? 0 : b.sinceWall + dt;
+  if (b.mode === "ground" || b.mode === "wall" || b.mode === "swing") { b.dashUsed = 0; b.recovered = false; }
+  if (b.rush <= 0) b.stamina = Math.min(m.maxStamina, b.stamina + m.staminaRegen * dt);
+  const spend = (n: number) => {
+    if (b.stamina < n) { b.events.push({ type: "tired" }); return false; }
+    b.stamina -= n;
+    return true;
+  };
+
+  // ---- unlockable movement ----
+  if (input.dash && b.mode === "wall" && m.wallLaunch && b.dashCd <= 0 && spend(25)) {
+    const f = forwardOf(input.yaw, input.pitch);
+    const n = b.normal;
+    // never launch back into the wall
+    const into = Math.min(0, f[0] * n[0] + f[2] * n[2]);
+    vel[0] = n[0] * 16 + (f[0] - into * n[0]) * 24;
+    vel[1] = 13 + Math.max(0, f[1]) * 18;
+    vel[2] = n[2] * 16 + (f[2] - into * n[2]) * 24;
+    b.mode = "air";
+    b.dashCd = 1.2;
+    b.events.push({ type: "walllaunch" });
+  } else if (input.dash && b.dashCd <= 0 && b.mode !== "wall" && b.mode !== "ceil" && b.mode !== "zip") {
+    const airborne = b.mode !== "ground";
+    if (b.dashUsed < m.dashes && spend(22)) {
+      const f = forwardOf(input.yaw, input.pitch);
+      const moving = Math.hypot(wx, wz) > 0.2;
+      const dx = moving ? wx : f[0], dz = moving ? wz : f[2];
+      const l = Math.hypot(dx, dz) || 1;
+      const along = Math.max(28, (vel[0] * dx + vel[2] * dz) / l + 12);
+      vel[0] = (dx / l) * along;
+      vel[2] = (dz / l) * along;
+      vel[1] = Math.max(vel[1] * 0.2, 4 + Math.max(0, f[1]) * 9);
+      if (b.mode === "swing") { b.anchor = null; b.events.push({ type: "release" }); }
+      if (!airborne) pos[1] += 0.3;
+      b.mode = "air";
+      b.dashUsed += 1;
+      b.dashCd = 0.35;
+      b.events.push({ type: "dash", second: b.dashUsed > 1 });
+    }
+  }
+  if (input.jump && b.mode === "air" && m.aerialRecovery && !b.recovered && vel[1] < -17 && spend(15)) {
+    vel[1] *= 0.2;
+    vel[0] = vel[0] * 0.7 + wx * 8;
+    vel[2] = vel[2] * 0.7 + wz * 8;
+    b.recovered = true;
+    b.apex = pos[1];
+    b.events.push({ type: "recover" });
+  }
+  if (input.skyrush && m.has("skyrush") && b.rushCd <= 0 && spend(45)) {
+    b.rush = 3;
+    b.rushCd = 18 * m.cooldown;
+    if (b.mode === "ground") { pos[1] += 0.4; vel[1] = 14; }
+    if (b.mode === "swing") b.events.push({ type: "release" });
+    b.anchor = null;
+    b.mode = "air";
+    b.events.push({ type: "skyrush" });
+  }
+  if (b.rush > 0) {
+    b.rush -= dt;
+    if (b.mode === "air") {
+      // controlled acceleration toward the view, with most of gravity cancelled
+      const f = forwardOf(input.yaw, input.pitch);
+      const k = 1 - Math.exp(-2.6 * dt);
+      for (let i = 0; i < 3; i++) vel[i] += (f[i] * 52 - vel[i]) * k;
+      vel[1] += GRAVITY * 0.85 * dt;
+    } else if (b.mode !== "zip") b.rush = 0;
+  }
+
   // ---- line swing: hold to attach, let go to release ----
   const assist = input.assist !== false;
   const wantSwing = input.swingL || input.swingR;
@@ -131,7 +246,7 @@ export function step(city: City, b: Body, input: Input, dt: number) {
   else if (b.chain < 0 && b.mode === "air" && wantSwing) b.chain = 0.05;
   if (b.buffer > 0 && b.mode !== "swing" && b.mode !== "zip") {
     const hand: 0 | 1 = input.swingL ? 0 : chaining ? (b.hand ? 0 : 1) : 1;
-    const a = findAnchor(city, pos, input.yaw, input.pitch, hand, assist);
+    const a = findAnchor(city, pos, input.yaw, input.pitch, hand, assist, m.lineRange, m.anchorAssist);
     b.buffer -= dt;
     if (a) {
       if (b.mode === "ground") { pos[1] += 0.3; vel[1] = Math.max(vel[1], 12); }
@@ -151,8 +266,8 @@ export function step(city: City, b: Body, input: Input, dt: number) {
     b.mode = "air";
     if (boost && vel[1] > -6) {
       const fast = Math.hypot(vel[0], vel[2]) > 32;
-      vel[1] += fast ? 3 : 5;
-      if (!fast) { vel[0] *= 1.07; vel[2] *= 1.07; }
+      vel[1] += (fast ? 3 : 5) * m.releaseBoost;
+      if (!fast) { vel[0] *= 1 + 0.07 * m.releaseBoost; vel[2] *= 1 + 0.07 * m.releaseBoost; }
     }
     b.events.push({ type: "release" });
   };
@@ -160,7 +275,7 @@ export function step(city: City, b: Body, input: Input, dt: number) {
   // ---- point zip ----
   if (input.zip && b.cooldown <= 0) {
     const eye: V = [pos[0], pos[1] + EYE, pos[2]];
-    const hit = raycast(city, eye, forwardOf(input.yaw, input.pitch), LINE_RANGE);
+    const hit = raycast(city, eye, forwardOf(input.yaw, input.pitch), m.lineRange);
     if (hit && hit.dist > 4) {
       const t: V = [hit.point[0] + hit.normal[0] * 0.7, hit.point[1], hit.point[2] + hit.normal[2] * 0.7];
       // aiming near a roof edge lands on the roof
@@ -175,14 +290,14 @@ export function step(city: City, b: Body, input: Input, dt: number) {
       b.normal = hit.normal;
       b.anchor = hit.point;
       b.mode = "zip";
-      b.cooldown = 0.5;
+      b.cooldown = m.zipCooldown;
       b.events.push({ type: "zip", point: hit.point });
     } else b.events.push({ type: "noanchor" });
   }
 
   // ---- per-mode velocity ----
   if (b.mode === "ground") {
-    const speed = input.sprint ? 14 : 6.5;
+    const speed = (input.sprint ? 14 : 6.5) * m.groundSpeed;
     const k = 1 - Math.exp(-12 * dt);
     vel[0] += (wx * speed - vel[0]) * k;
     vel[2] += (wz * speed - vel[2]) * k;
@@ -195,8 +310,9 @@ export function step(city: City, b: Body, input: Input, dt: number) {
   } else if (b.mode === "air") {
     vel[1] -= GRAVITY * dt;
     const along = vel[0] * wx + vel[2] * wz;
-    if (along < 14) { vel[0] += wx * 16 * dt; vel[2] += wz * 16 * dt; }
-    const drag = 0.0016 * Math.hypot(...vel) * dt;
+    const air = 16 * m.airControl * (m.precision && vel[1] < 0 && pos[1] - groundHeight(pos[0]) < 14 ? 1.6 : 1);
+    if (along < 14) { vel[0] += wx * air * dt; vel[2] += wz * air * dt; }
+    const drag = (b.rush > 0 ? 0 : 0.0016 * m.airDrag) * Math.hypot(...vel) * dt;
     vel[0] -= vel[0] * drag; vel[1] -= vel[1] * drag; vel[2] -= vel[2] * drag;
   } else if (b.mode === "swing" && b.anchor) {
     const a = b.anchor;
@@ -210,7 +326,7 @@ export function step(city: City, b: Body, input: Input, dt: number) {
       if (flat > 6) {
         const from = Math.atan2(vel[0], vel[2]), to = Math.atan2(fwd[0], fwd[2]);
         const d = Math.atan2(Math.sin(to - from), Math.cos(to - from));
-        const turn = from + Math.max(-0.75 * dt, Math.min(0.75 * dt, d));
+        const turn = from + Math.max(-0.75 * m.steer * dt, Math.min(0.75 * m.steer * dt, d));
         if (Math.abs(d) < 2) { vel[0] = Math.sin(turn) * flat; vel[2] = Math.cos(turn) * flat; }
       }
     }
@@ -218,7 +334,7 @@ export function step(city: City, b: Body, input: Input, dt: number) {
     // pumping: add energy along the direction of travel
     const pumping = input.moveY > 0 || (assist && input.moveY === 0 && sp < 22);
     if (pumping && sp > 2 && sp < 44 && pos[1] + CHEST < a[1] - b.rope * 0.5) {
-      const push = (input.sprint ? 13 : assist ? 9 : 7) * dt / sp;
+      const push = (input.sprint ? 13 : assist ? 9 : 7) * m.pump * dt / sp;
       vel[0] += vel[0] * push; vel[1] += vel[1] * push; vel[2] += vel[2] * push;
     }
     // soft ceiling: chained swings stay readable instead of accelerating without limit
@@ -240,7 +356,7 @@ export function step(city: City, b: Body, input: Input, dt: number) {
     const t: V = [n[2], 0, -n[0]];
     const lookDot = t[0] * right[0] + t[2] * right[2];
     const sx = input.moveX * (lookDot >= 0 ? 1 : -1);
-    const speed = input.sprint ? 17 : 5.5;
+    const speed = (input.sprint ? 17 : 5.5) * m.wallSpeed;
     b.wallRun = input.sprint && (input.moveX !== 0 || input.moveY !== 0);
     const facing = -(fwd[0] * n[0] + fwd[2] * n[2]); // 1 when looking into the wall
     const upInput = facing > 0.3 ? input.moveY : input.moveY * (input.pitch > -0.35 ? 1 : -1) * 0.6;
@@ -267,7 +383,7 @@ export function step(city: City, b: Body, input: Input, dt: number) {
   } else if (b.mode === "zip" && b.zipTarget) {
     const d: V = [b.zipTarget[0] - pos[0], b.zipTarget[1] - pos[1], b.zipTarget[2] - pos[2]];
     const dist = Math.hypot(...d);
-    const speed = Math.min(62, 20 + dist * 2.5);
+    const speed = Math.min(62, 20 + dist * 2.5) * m.zipSpeed;
     if (dist < Math.max(0.8, speed * dt * 1.5)) {
       pos[0] = b.zipTarget[0]; pos[1] = b.zipTarget[1]; pos[2] = b.zipTarget[2];
       vel[0] = vel[1] = vel[2] = 0;
@@ -357,11 +473,17 @@ export function step(city: City, b: Body, input: Input, dt: number) {
     b.mode = "air";
     b.anchor = null;
     b.events.push({ type: "respawn" });
+    b.apex = pos[1];
+    b.rush = 0;
     return;
   }
   if (b.mode === "air" || b.mode === "swing") {
     if (grounded && vel[1] <= 0.01) {
-      if (b.airTime > 0.25) b.events.push({ type: "land", speed: impact });
+      if (b.airTime > 0.25) b.events.push({
+        type: "land", speed: impact, fall: Math.max(0, b.apex - pos[1]), horizontal: Math.hypot(vel[0], vel[2]),
+        from: b.sinceSwing < 1.3 ? "swing" : b.sinceWall < 1.1 ? "wall" : "air",
+      });
+      b.rush = 0;
       if (b.mode === "swing") { b.anchor = null; b.events.push({ type: "release" }); }
       b.mode = "ground";
     } else if (b.mode === "air") {
@@ -390,12 +512,13 @@ export function step(city: City, b: Body, input: Input, dt: number) {
     if (!touching(city, pos, b.normal)) {
       // topped out: vault over the parapet
       b.mode = "air";
-      vel[0] = -b.normal[0] * 5; vel[2] = -b.normal[2] * 5; vel[1] = Math.max(vel[1], 0) + 8;
+      vel[0] = -b.normal[0] * 5; vel[2] = -b.normal[2] * 5; vel[1] = Math.max(vel[1], 0) + (m.wallSpeed > 1 ? 11 : 8);
     } else if (grounded && vel[1] <= 0 && input.moveY <= 0) b.mode = "ground";
   } else if (b.mode === "ceil" && !boxesNear(city, pos[0], pos[2], 3, near).some((bx) => overlaps(bx, pos[0], pos[1] + 0.15, pos[2]))) {
     b.mode = "air";
   }
   b.airTime = b.mode === "ground" ? 0 : b.airTime + dt;
+  b.apex = b.mode === "ground" || b.mode === "wall" || b.mode === "zip" ? pos[1] : Math.max(b.apex, pos[1]);
   if (b.mode === "ground" && pos[1] > 5) b.lastRoof = [pos[0], pos[1], pos[2]];
 }
 

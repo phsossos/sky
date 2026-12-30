@@ -21,6 +21,38 @@ export class GameAudio {
   private volumes: Volumes = { master: 0.8, sfx: 0.9, ambience: 0.7, ui: 0.7 };
 
   /** Must be called from a user gesture. */
+  /** named stingers for progression, abilities and major events */
+  cue(name: "levelup" | "unlock" | "points" | "dash" | "launch" | "heavy" | "webburst" | "ultimate" | "warning" | "arrival" | "boss" | "phase" | "victory" | "defeat" | "shield") {
+    const ui = this.uiBus, sfx = this.sfxBus;
+    switch (name) {
+      case "levelup": [392, 523, 659, 784, 1047].forEach((f, i) => this.tone(f, f, 0.5, 0.16, ui, "triangle", i * 0.09)); this.burst(0.9, 1200, 7000, 0.12, "highpass", 0.6, 0.2); break;
+      case "unlock": [523, 784, 1047].forEach((f, i) => this.tone(f, f * 1.01, 0.28, 0.14, ui, "sine", i * 0.07)); break;
+      case "points": this.tone(880, 1320, 0.18, 0.1, ui, "triangle"); break;
+      case "dash": this.burst(0.32, 500, 3200, 0.45); this.tone(220, 90, 0.22, 0.12, sfx, "sine"); break;
+      case "launch": this.burst(0.5, 250, 2600, 0.6); this.tone(90, 260, 0.3, 0.2, sfx, "triangle"); break;
+      case "heavy": this.tone(130, 38, 0.45, 0.5, sfx, "sine"); this.burst(0.4, 700, 90, 0.6, "lowpass"); break;
+      case "webburst": for (let i = 0; i < 5; i++) this.burst(0.12, 3000, 900, 0.3, "bandpass", 3, i * 0.05); break;
+      case "ultimate": this.tone(70, 420, 0.9, 0.3, sfx, "sawtooth"); this.burst(1.2, 300, 5000, 0.4); this.tone(660, 990, 0.8, 0.14, sfx, "triangle", 0.5); break;
+      case "shield": this.tone(180, 540, 0.7, 0.2, sfx, "triangle"); this.tone(183, 546, 0.7, 0.16, sfx, "sine", 0.02); break;
+      case "warning": for (let i = 0; i < 4; i++) { this.tone(420, 760, 0.55, 0.14, ui, "sawtooth", i * 1.2); this.tone(760, 420, 0.55, 0.14, ui, "sawtooth", i * 1.2 + 0.6); } break;
+      case "arrival": this.tone(48, 32, 3.5, 0.45, sfx, "sawtooth"); this.tone(96, 70, 3, 0.2, sfx, "triangle", 0.3); this.burst(3, 90, 500, 0.35, "lowpass"); break;
+      case "boss": [110, 104, 98].forEach((f, i) => this.tone(f, f * 0.98, 0.8, 0.28, sfx, "sawtooth", i * 0.35)); break;
+      case "phase": this.tone(600, 80, 0.8, 0.3, sfx, "square"); this.burst(0.7, 4000, 200, 0.4); break;
+      case "victory": [523, 659, 784, 1047, 1319].forEach((f, i) => this.tone(f, f, 0.8, 0.15, ui, "triangle", i * 0.14)); break;
+      case "defeat": [330, 262, 196].forEach((f, i) => this.tone(f, f * 0.97, 0.7, 0.18, ui, "triangle", i * 0.25)); break;
+    }
+  }
+
+  /** engine drone of spacecraft overhead, 0..1 */
+  drone(level: number, time: number) {
+    const ctx = this.ctx;
+    if (!ctx || level <= 0.02 || time < this.droneAt) return;
+    this.droneAt = time + 1.6;
+    this.tone(52, 49, 2.1, 0.11 * level, this.ambBus, "sawtooth");
+    this.tone(78.5, 77, 2.1, 0.06 * level, this.ambBus, "triangle");
+  }
+  private droneAt = 0;
+
   unlock() {
     if (this.ctx) {
       if (this.ctx.state === "suspended") void this.ctx.resume();

@@ -4,6 +4,10 @@ An original first-person, line-swinging open-city game for the browser, with mul
 
 It is **not** a Spider-Man game. The hero, suits, swift emblem, visor, city and landmarks are original. No Marvel/Sony or other commercial game assets are used or imitated.
 
+## RPG update
+
+Levels and XP, a 30-node skill tree, six stats, animated abilities and landings, alien invasions, four original bosses, co-op events and saved progression. See [docs/PROGRESSION.md](docs/PROGRESSION.md). Screenshots are in [docs/screenshots](docs/screenshots).
+
 ## Run locally
 
 ```bash
@@ -31,6 +35,8 @@ NEXT_PUBLIC_WS_URL=ws://localhost:8787/ws npm run dev
 | Two-line burst | G | Sprint + Web |
 | Grab / let go of wall or ceiling | E (or push into a wall mid-air) | Grab |
 | Punch / air trick | V / T | Punch / Trick |
+| Heavy / dodge / web shot | B / C / X | Heavy / Dodge / Restrain |
+| Character menu and unlockable abilities | M, Z, H, Y, J, K, U, I | level badge, Dash, ability slots |
 | Pause | Esc, P | ❚❚ |
 
 Zip to the underside of a skybridge (the twin-arches landmark, or a river bridge) to crawl on the ceiling.
@@ -39,6 +45,9 @@ Zip to the underside of a skybridge (the twin-arches landmark, or a river bridge
 
 ```
 src/shared/             protocol + authoritative room logic (used by both servers)
+src/shared/rpg/         progression, skills, events, bosses, rewards
+src/server/store.ts     PostgreSQL / file persistence (server only)
+drizzle/                SQL migration
 server/                 WebSocket server (Render)
 src/app/api/mp/         HTTP relay fallback for the Next.js preview
 netlify/                Vite entry for the static frontend

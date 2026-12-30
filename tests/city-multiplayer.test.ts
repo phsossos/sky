@@ -107,7 +107,12 @@ test("two clients share one authoritative incident from report to reward", { tim
       await until(() => late.last!.events.some((e) => e.id === (done[0] as { event: number }).event && e.phase === "secured"), 3000, "late joiner sees completion");
       const rewards = a.fx.filter((f) => f.kind === "reward");
       assert.equal(rewards.length, 1, "one reward, only for the participant");
-      assert.ok(rewards[0].kind === "reward" && rewards[0].to === a.id && a.xp === rewards[0].xp);
+      assert.ok(rewards[0].kind === "reward" && rewards[0].to === a.id);
+      // the profile total is the authoritative figure (it includes the civilian-help bonus)
+      const awards = a.fx.filter((f) => f.kind === "xp" && f.to === a.id);
+      assert.equal(awards.length, 1, "one progression award");
+      assert.ok(awards[0].kind === "xp" && a.xp === awards[0].amount && a.xp >= (rewards[0].kind === "reward" ? rewards[0].xp : 0));
+      assert.equal(a.fx.some((f) => f.kind === "xp" && f.to === b.id), false);
       assert.equal(b.xp, 0);
 
       // hostile input is ignored without breaking the room

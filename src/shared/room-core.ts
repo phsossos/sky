@@ -1,8 +1,13 @@
-import { ACTIONS, CityDirector } from "./incidents";
+import { newProfile, respec, sanitize, unlock, upgradeStat } from "./rpg/profile";
+import type { Profile } from "./rpg/defs";
+import { MemoryStore, playerIdFor, type ProgressStore } from "./rpg/store";
+import { EVENT_KINDS } from "./rpg/types";
+import { GameWorld, WORLD_ACTIONS } from "./rpg/world";
 import { MOVE_STATES, SUIT_IDS, type ClientMsg, type PlayerInfo, type ServerMsg, type SuitId, type Vec3T } from "./protocol";
 
 export const MAX_PLAYERS = 12;
-export const MAX_ROOMS = 100;
+/** every single player also occupies a (tiny, private) room */
+export const MAX_ROOMS = 250;
 export const RESUME_MS = 20_000;
 export const MAX_SPEED = 110;
 const BOUND = 1300;
@@ -18,15 +23,26 @@ interface Session {
   send: ((m: ServerMsg) => void) | null;
   budget: number;
   budgetAt: number;
-  /** reputation earned in this session; survives reconnects */
-  xp: number;
+  /** persistent identity (hash of the client's secret key); null for guests */
+  pid: string | null;
+  account: Account | null;
+  rallyAt: number;
+}
+
+/** One profile per identity, shared by all of its sessions so writes never race. */
+interface Account {
+  profile: Profile;
+  name: string;
+  dirty: boolean;
 }
 
 interface Room {
   code: string;
   public: boolean;
   members: Set<string>;
-  director: CityDirector;
+  world: GameWorld;
+  solo: boolean;
+  paused: boolean;
   lastStep: number;
   ticks: number;
 }
@@ -50,7 +66,65 @@ export class RoomHub {
   private sessions = new Map<string, Session>();
   private rooms = new Map<string, Room>();
 
-  constructor(private now: () => number = Date.now) {}
+  private accounts = new Map<string, Account>();
+  private loading = new Map<string, Promise<Account>>();
+  private saveAt = 0;
+
+  constructor(private now: () => number = Date.now, private store: ProgressStore = new MemoryStore(), private firstEventAfter?: number) {}
+
+  private async attach(s: Session, key: unknown) {
+    // guests (no key) keep progress only for the session
+    if (typeof key !== "string" || !/^[a-f0-9]{32,64}$/.test(key)) {
+      s.account = { profile: newProfile(), name: s.info.name, dirty: false };
+      return this.sendProfile(s);
+    }
+    try {
+      const pid = await playerIdFor(key);
+      let account = this.accounts.get(pid);
+      if (!account) {
+        let pending = this.loading.get(pid);
+        if (!pending) {
+          pending = this.store.load(pid).then((raw) => {
+            const a: Account = { profile: sanitize(raw), name: s.info.name, dirty: false };
+            this.accounts.set(pid, a);
+            this.loading.delete(pid);
+            return a;
+          });
+          this.loading.set(pid, pending);
+        }
+        account = await pending;
+      }
+      s.pid = pid;
+      s.account = account;
+      account.name = s.info.name;
+    } catch (err) {
+      // a database outage must not stop play; progress is simply not stored
+      console.error("progress load failed", err instanceof Error ? err.message : err);
+      this.loading.clear();
+      s.account = { profile: newProfile(), name: s.info.name, dirty: false };
+    }
+    this.sendProfile(s);
+  }
+
+  private sendProfile(s: Session) {
+    if (s.account) this.to(s, { t: "profile", profile: s.account.profile, saved: s.pid ? this.store.kind : "session" });
+  }
+
+  /** Write every changed profile. */
+  async flushProfiles() {
+    const writes: Promise<void>[] = [];
+    for (const [pid, a] of this.accounts) {
+      if (!a.dirty) continue;
+      a.dirty = false;
+      writes.push(this.store.save(pid, a.name, a.profile).catch((err) => {
+        a.dirty = true;
+        console.error("progress save failed", err instanceof Error ? err.message : err);
+      }));
+    }
+    await Promise.all(writes);
+    // forget identities nobody is using once they are safely stored
+    for (const [pid, a] of this.accounts) if (!a.dirty && ![...this.sessions.values()].some((s) => s.pid === pid)) this.accounts.delete(pid);
+  }
 
   /** Handle the first message of a connection; returns the session id. */
   connect(msg: unknown, send: (m: ServerMsg) => void): string | null {
@@ -68,6 +142,7 @@ export class RoomHub {
         send({ t: "welcome", id: s.id, token: s.token });
         const room = s.room ? this.rooms.get(s.room) : undefined;
         if (room) this.sendJoined(s, room);
+        this.sendProfile(s);
         return s.id;
       }
     }
@@ -86,7 +161,9 @@ export class RoomHub {
       send,
       budget: 60,
       budgetAt: now,
-      xp: 0,
+      pid: null,
+      account: null,
+      rallyAt: 0,
       info: {
         id, name: cleanName(m.name), suit: cleanSuit(m.suit), away: false,
         p: [...SPAWN], v: [0, 0, 0], yaw: 0, pitch: 0, st: "idle", anchor: null, hand: 1,
@@ -94,6 +171,7 @@ export class RoomHub {
     };
     this.sessions.set(id, s);
     send({ t: "welcome", id, token: s.token });
+    void this.attach(s, m.key);
     return id;
   }
 
@@ -121,23 +199,54 @@ export class RoomHub {
         return this.to(s, {
           t: "rooms",
           rooms: [...this.rooms.values()]
-            .filter((r) => r.public)
+            .filter((r) => r.public && !r.solo)
             .slice(0, 30)
             .map((r) => ({ code: r.code, players: r.members.size, max: MAX_PLAYERS })),
         });
-      case "create": {
+      case "create":
         if (this.rooms.size >= MAX_ROOMS) return this.to(s, { t: "error", code: "server_full" });
         this.leave(s);
-        let code = rnd(5);
-        while (this.rooms.has(code)) code = rnd(5);
-        const director = new CityDirector(1 + globalThis.crypto.getRandomValues(new Uint32Array(1))[0] % 100000);
-        const room: Room = { code, public: !!m.public, members: new Set(), director, lastStep: now, ticks: 0 };
-        this.rooms.set(code, room);
-        return this.enter(s, room);
+        return this.enter(s, this.open(!!m.public, false));
+      case "solo": {
+        const current = s.room ? this.rooms.get(s.room) : undefined;
+        if (current?.solo) return this.sendJoined(s, current);
+        if (this.rooms.size >= MAX_ROOMS) return this.to(s, { t: "error", code: "server_full" });
+        this.leave(s);
+        return this.enter(s, this.open(false, true));
+      }
+      case "pause": {
+        const room = s.room ? this.rooms.get(s.room) : undefined;
+        if (room?.solo) room.paused = !!m.on;
+        return;
+      }
+      case "unlock":
+      case "stat":
+      case "respec": {
+        if (!s.account) return;
+        const p = s.account.profile;
+        const ok = m.t === "unlock" ? unlock(p, m.skill) === null : m.t === "stat" ? upgradeStat(p, m.stat) : m.what === "skills" || m.what === "stats" ? (respec(p, m.what), true) : false;
+        if (ok) s.account.dirty = true;
+        return this.sendProfile(s);
+      }
+      case "event": {
+        const room = s.room ? this.rooms.get(s.room) : undefined;
+        if (!room || !EVENT_KINDS.includes(m.kind)) return this.to(s, { t: "error", code: "bad_message" });
+        if (room.world.requestEvent(m.kind)) this.flush(room);
+        return;
+      }
+      case "rally": {
+        // server-chosen travel to the running event: the client cannot pick the destination
+        const room = s.room ? this.rooms.get(s.room) : undefined;
+        const view = room?.world.view();
+        if (!view?.kind || view.phase === "idle" || now - s.rallyAt < 8000) return;
+        s.rallyAt = now;
+        s.info.p = [view.x + (this.rooms.size % 3) * 2, 28, view.z + 42];
+        s.lastState = now;
+        return this.to(s, { t: "correct", p: s.info.p });
       }
       case "join": {
         const room = this.rooms.get(String(m.code).toUpperCase().trim());
-        if (!room) return this.to(s, { t: "error", code: "no_room" });
+        if (!room || (room.solo && s.room !== room.code)) return this.to(s, { t: "error", code: "no_room" });
         if (s.room === room.code) return this.sendJoined(s, room);
         if (room.members.size >= MAX_PLAYERS) return this.to(s, { t: "error", code: "room_full" });
         this.leave(s);
@@ -148,9 +257,9 @@ export class RoomHub {
         return this.to(s, { t: "left" });
       case "act": {
         const room = s.room ? this.rooms.get(s.room) : undefined;
-        if (!room || !ACTIONS.includes(m.kind)) return this.to(s, { t: "error", code: "bad_message" });
+        if (!room || !WORLD_ACTIONS.includes(m.kind)) return this.to(s, { t: "error", code: "bad_message" });
         // positions come from the server's own validated record, never from the action message
-        if (room.director.act({ id: s.id, pos: s.info.p }, m.kind, num(m.target) ? m.target : undefined)) this.flush(room);
+        if (room.world.act(s.id, m.kind, num(m.target) ? m.target : undefined)) this.flush(room);
         return;
       }
       case "suit":
@@ -161,6 +270,25 @@ export class RoomHub {
       default:
         return this.to(s, { t: "error", code: "bad_message" });
     }
+  }
+
+  private open(isPublic: boolean, solo: boolean): Room {
+    let code = rnd(5);
+    while (this.rooms.has(code)) code = rnd(5);
+    const seed = 1 + (globalThis.crypto.getRandomValues(new Uint32Array(1))[0] % 100000);
+    const world = new GameWorld(seed, {
+      profile: (id) => this.sessions.get(id)?.account?.profile ?? null,
+      changed: (id) => {
+        const s = this.sessions.get(id);
+        if (!s?.account) return;
+        s.account.dirty = true;
+        this.sendProfile(s);
+      },
+      now: () => this.now(),
+    }, `${code}${rnd(8)}`, this.firstEventAfter);
+    const room: Room = { code, public: isPublic, solo, paused: false, members: new Set(), world, lastStep: this.now(), ticks: 0 };
+    this.rooms.set(code, room);
+    return room;
   }
 
   private applyState(s: Session, m: Extract<ClientMsg, { t: "state" }>, now: number) {
@@ -205,6 +333,7 @@ export class RoomHub {
       t: "joined",
       code: room.code,
       public: room.public,
+      solo: room.solo,
       players: [...room.members].map((i) => this.sessions.get(i)!.info),
       spawn: s.info.p,
     });
@@ -217,7 +346,7 @@ export class RoomHub {
     s.room = null;
     if (!room) return;
     room.members.delete(s.id);
-    room.director.drop(s.id);
+    room.world.drop(s.id);
     this.broadcast(room, { t: "player_leave", id: s.id });
     if (room.members.size === 0) this.rooms.delete(room.code);
   }
@@ -234,17 +363,14 @@ export class RoomHub {
   }
 
   private sendCity(s: Session, room: Room) {
-    this.to(s, { t: "city", city: room.director.view(), composure: Math.round(room.director.composure(s.id)), xp: s.xp });
+    this.to(s, { t: "city", city: room.world.city.view(), composure: Math.round(room.world.city.composure(s.id)), xp: s.account?.profile.total ?? 0 });
+    this.to(s, { t: "world", world: room.world.view() });
   }
 
   /** Deliver combat results and rewards exactly once. */
   private flush(room: Room) {
-    const fx = room.director.drain();
+    const fx = room.world.drain();
     if (!fx.length) return;
-    for (const f of fx) if (f.kind === "reward") {
-      const s = this.sessions.get(f.to);
-      if (s) s.xp += f.xp;
-    }
     this.broadcast(room, { t: "fx", fx });
   }
 
@@ -262,6 +388,10 @@ export class RoomHub {
   /** Server tick: expire dead sessions and push snapshots. */
   tick(idleMs = 15_000) {
     const now = this.now();
+    if (now - this.saveAt > 2000) {
+      this.saveAt = now;
+      void this.flushProfiles();
+    }
     for (const s of [...this.sessions.values()]) {
       if (s.awaySince === null && now - s.lastSeen > idleMs) this.disconnect(s.id);
       if (s.awaySince !== null && now - s.awaySince > RESUME_MS) {
@@ -275,7 +405,7 @@ export class RoomHub {
       const dt = Math.min(0.25, Math.max(0, (now - room.lastStep) / 1000));
       room.lastStep = now;
       // away players are neither targets nor spawn anchors
-      room.director.step(dt, players.filter((p) => !p.away).map((p) => ({ id: p.id, pos: p.p })));
+      if (!room.paused) room.world.step(dt, players.filter((p) => !p.away).map((p) => ({ id: p.id, pos: p.p, yaw: p.yaw })));
       this.flush(room);
       if (++room.ticks % 2 === 0) for (const i of room.members) {
         const s = this.sessions.get(i);

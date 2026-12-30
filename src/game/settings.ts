@@ -1,4 +1,5 @@
 import type { SuitId } from "@/shared/protocol";
+import type { AbilityId } from "@/shared/rpg/abilities";
 import type { TimeSetting } from "./world/sky";
 import type { Lang } from "./i18n";
 
@@ -20,15 +21,16 @@ export interface Graphics {
 }
 
 export const PRESETS: Record<PresetName, Omit<Graphics, "preset">> = {
-  battery: { resolution: 0.6, shadows: 0, textures: 0, viewDistance: 450, effects: 0.3, aa: false, post: false, fpsLimit: 30, dynamicRes: true, npcs: 10 },
-  performance: { resolution: 0.75, shadows: 0, textures: 0, viewDistance: 650, effects: 0.6, aa: false, post: false, fpsLimit: 0, dynamicRes: true, npcs: 16 },
-  balanced: { resolution: 0.9, shadows: 1, textures: 1, viewDistance: 900, effects: 1, aa: true, post: false, fpsLimit: 0, dynamicRes: true, npcs: 26 },
-  high: { resolution: 1, shadows: 2, textures: 1, viewDistance: 1400, effects: 1, aa: true, post: true, fpsLimit: 0, dynamicRes: true, npcs: 36 },
-  ultra: { resolution: 1, shadows: 3, textures: 1, viewDistance: 2000, effects: 1, aa: true, post: true, fpsLimit: 0, dynamicRes: false, npcs: 44 },
+  battery: { resolution: 0.6, shadows: 0, textures: 0, viewDistance: 450, effects: 0.3, aa: false, post: false, fpsLimit: 30, dynamicRes: true, npcs: 14 },
+  performance: { resolution: 0.75, shadows: 0, textures: 0, viewDistance: 650, effects: 0.6, aa: false, post: false, fpsLimit: 0, dynamicRes: true, npcs: 22 },
+  balanced: { resolution: 0.9, shadows: 1, textures: 1, viewDistance: 900, effects: 1, aa: true, post: false, fpsLimit: 0, dynamicRes: true, npcs: 40 },
+  high: { resolution: 1, shadows: 2, textures: 1, viewDistance: 1400, effects: 1, aa: true, post: true, fpsLimit: 0, dynamicRes: true, npcs: 56 },
+  ultra: { resolution: 1, shadows: 3, textures: 1, viewDistance: 2000, effects: 1, aa: true, post: true, fpsLimit: 0, dynamicRes: false, npcs: 72 },
 };
 
-export const TOUCH_BUTTONS = ["swing", "jump", "sprint", "zip", "interact", "punch", "trick", "heavy", "dodge", "web"] as const;
+export const TOUCH_BUTTONS = ["swing", "jump", "sprint", "zip", "interact", "punch", "trick", "heavy", "dodge", "web", "dash", "slot1", "slot2", "slot3"] as const;
 export type TouchButton = (typeof TOUCH_BUTTONS)[number];
+export const SLOT_BUTTONS = ["slot1", "slot2", "slot3"] as const;
 
 /** x/y: percentage from the right and bottom edges */
 export interface TouchLayout { x: number; y: number; size: number }
@@ -42,8 +44,13 @@ export const DEFAULT_LAYOUT: Record<TouchButton | "stick", TouchLayout> = {
   punch: { x: 13, y: 49, size: 56 },
   trick: { x: 14, y: 66, size: 40 },
   heavy: { x: 22, y: 50, size: 50 },
-  dodge: { x: 29, y: 8, size: 56 },
+  dodge: { x: 38, y: 8, size: 52 },
   web: { x: 30, y: 29, size: 54 },
+  dash: { x: 30, y: 8, size: 56 },
+  // above the stick: the right thumb side is already busy
+  slot1: { x: 91, y: 46, size: 46 },
+  slot2: { x: 83, y: 49, size: 46 },
+  slot3: { x: 75, y: 46, size: 46 },
   stick: { x: 82, y: 9, size: 124 },
 };
 
@@ -68,6 +75,8 @@ export interface Settings {
   swingMode: "assisted" | "advanced";
   swingToggle: boolean;
   cameraShake: number;
+  /** abilities on the three customisable touch buttons */
+  slots: AbilityId[];
 }
 
 export const isTouch = () => typeof window !== "undefined" && (window.matchMedia("(pointer: coarse)").matches || "ontouchstart" in window);
@@ -103,6 +112,7 @@ export function defaultSettings(): Settings {
     swingMode: "assisted",
     swingToggle: false,
     cameraShake: 0.6,
+    slots: ["skyrush", "multiweb", "tempest"],
   };
 }
 

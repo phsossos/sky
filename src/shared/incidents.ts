@@ -34,11 +34,17 @@ export type CityFx =
   | { kind: "dodged"; to: string; from: number }
   | { kind: "report"; event: number; type: CrimeType; x: number; z: number }
   | { kind: "secured" | "failed"; event: number }
-  | { kind: "reward"; to: string; xp: number; event: number };
+  | { kind: "reward"; to: string; xp: number; event: number; type: CrimeType; team: number }
+  | { kind: "downed" | "revived"; who: string }
+  | { kind: "notice"; key: string }
+  | { kind: "ability"; by: string; ability: string; x: number; y: number; z: number }
+  | { kind: "xp"; to: string; amount: number; reason: string; levels: number[]; achievements: string[] };
 
 export interface PlayerRef {
   id: string;
   pos: [number, number, number];
+  /** composure regeneration multiplier */
+  regen?: number;
 }
 
 interface Ent extends Omit<EntView, "hp"> {
@@ -68,8 +74,22 @@ interface Incident {
   quiet: number;
 }
 
+/** Progression-derived combat modifiers, resolved by the server from the stored profile. */
+export interface ActOptions {
+  light?: number;
+  melee?: number;
+  comboLength?: number;
+  counter?: boolean;
+  dodgeWindow?: number;
+  webStun?: number;
+  webRange?: number;
+  cooldown?: number;
+}
+
 interface Fighter {
   composure: number;
+  dodgedAt: number;
+  down: number;
   dodge: number;
   ready: Partial<Record<ActionKind, number>>;
   combo: number;
@@ -129,27 +149,27 @@ export class CityDirector {
 
   private fighter(id: string) {
     let f = this.fighters.get(id);
-    if (!f) this.fighters.set(id, (f = { composure: 100, dodge: 0, ready: {}, combo: 0, comboAt: -9 }));
+    if (!f) this.fighters.set(id, (f = { composure: 100, dodgedAt: -9, down: 0, dodge: 0, ready: {}, combo: 0, comboAt: -9 }));
     return f;
   }
 
   // ------------------------------------------------------------------ player actions
   /** Validates range, line of sight, cooldown and target state. Returns false when rejected. */
-  act(player: PlayerRef, kind: ActionKind, targetId?: number): boolean {
+  act(player: PlayerRef, kind: ActionKind, targetId?: number, o: ActOptions = {}): boolean {
     if (!ACTIONS.includes(kind)) return false;
     const f = this.fighter(player.id);
-    if ((f.ready[kind] ?? 0) > this.time + 0.04) return false;
+    if (f.down > this.time || (f.ready[kind] ?? 0) > this.time + 0.04) return false;
     if (kind === "dodge") {
-      f.ready[kind] = this.time + COOLDOWN[kind];
-      f.dodge = this.time + 0.6;
+      f.ready[kind] = this.time + (o.cooldown ?? COOLDOWN[kind]);
+      f.dodge = this.time + (o.dodgeWindow ?? 0.6);
       return true;
     }
     const e = this.ents.find((x) => x.i === targetId && !x.gone);
     if (!e || !isThreat(e)) return false;
     const [px, py, pz] = player.pos;
     const flat = dist(px, pz, e.x, e.z);
-    if (flat > RANGE[kind] || (kind !== "web" && kind !== "aerial" && Math.abs(py) > 2.6)) return false;
-    if (kind === "web" && Math.hypot(flat, py) > RANGE.web) return false;
+    if (flat > (kind === "web" ? o.webRange ?? RANGE.web : RANGE[kind]) || (kind !== "web" && kind !== "aerial" && Math.abs(py) > 2.6)) return false;
+    if (kind === "web" && Math.hypot(flat, py) > (o.webRange ?? RANGE.web)) return false;
     if (kind === "aerial" && (py < 0.25 || py > 9)) return false;
     const from: [number, number, number] = [px, py + 1.3, pz];
     const to = [e.x - from[0], 1.1 - from[1], e.z - from[2]];
@@ -159,7 +179,7 @@ export class CityDirector {
     const ev = this.events.find((x) => x.id === e.e);
     if (!ev || ev.phase !== "active") return false;
     // only accepted actions start a cooldown
-    f.ready[kind] = this.time + COOLDOWN[kind];
+    f.ready[kind] = this.time + (o.cooldown ?? COOLDOWN[kind]);
     ev.contributors.add(player.id);
     ev.quiet = 0;
 
@@ -173,25 +193,24 @@ export class CityDirector {
 
     let strength: "light" | "heavy" | "counter" | "web" | "aerial" = kind;
     if (kind === "web") {
-      const soft = e.s === "stagger" || e.hp < e.max * (e.heavy ? 0.35 : 0.55) || this.time - e.webMark < 5;
-      e.webMark = this.time;
-      if (soft) this.set(e, "webbed");
-      else {
-        e.hp -= 6;
-        this.set(e, "stagger", e.heavy ? 0.7 : 1.6);
-      }
+      this.webbed(e, o.webStun ?? 1);
     } else {
       if (this.time - f.comboAt > 1.1) f.combo = 0;
       f.combo += 1;
       f.comboAt = this.time;
-      let damage = kind === "heavy" ? 28 : kind === "aerial" ? 32 : 12;
+      let damage = (kind === "heavy" ? 28 : kind === "aerial" ? 32 : 12) * (kind === "light" ? o.light ?? 1 : o.melee ?? 1);
       let stun = kind === "heavy" ? 1.2 : kind === "aerial" ? 1.6 : 0.4;
-      if (e.s === "windup") {
+      if (kind === "light" && o.counter && this.time - f.dodgedAt < 1.3) {
+        f.dodgedAt = -9;
+        damage *= 2.5;
+        stun = 1.8;
+        strength = "counter";
+      } else if (e.s === "windup") {
         damage += 14;
         stun = 1.7;
         strength = "counter";
-      } else if (kind === "light" && f.combo % 3 === 0) {
-        damage = 20;
+      } else if (kind === "light" && f.combo % (o.comboLength ?? 3) === 0) {
+        damage *= o.comboLength === 5 ? 2.2 : 1.67;
         stun = 1;
       }
       // big brawlers shrug off light jabs
@@ -210,6 +229,95 @@ export class CityDirector {
     return true;
   }
 
+  private webbed(e: Ent, power: number) {
+    const soft = e.s === "stagger" || e.hp < e.max * (e.heavy ? 0.35 : 0.55) || this.time - e.webMark < 5;
+    e.webMark = this.time;
+    if (soft) this.set(e, "webbed");
+    else {
+      e.hp -= 6;
+      this.set(e, "stagger", (e.heavy ? 0.7 : 1.6) * power);
+    }
+  }
+
+  /** Ids of suspects who can still be acted on within `radius`. */
+  /** consume a counter-attack opening created by a recent successful dodge */
+  takeCounter(id: string): boolean {
+    const f = this.fighter(id);
+    if (this.time - f.dodgedAt >= 1.3) return false;
+    f.dodgedAt = -9;
+    return true;
+  }
+
+  threatsNear(x: number, z: number, radius: number): number[] {
+    return this.ents.filter((e) => !e.gone && e.k === "criminal" && isThreat(e) && e.s !== "drive" && dist(e.x, e.z, x, z) <= radius).map((e) => e.i);
+  }
+
+  position(id: number): [number, number, number] | null {
+    const e = this.ents.find((x) => x.i === id && !x.gone);
+    return e && isThreat(e) ? [e.x, 1.2, e.z] : null;
+  }
+
+  /** An already validated ability (area strike, trap, multi-thread) lands on one suspect. */
+  affect(playerId: string, id: number, damage: number, stun: number, web: number): boolean {
+    const e = this.ents.find((x) => x.i === id && !x.gone);
+    const ev = e && this.events.find((x) => x.id === e.e);
+    if (!e || !ev || ev.phase !== "active" || !isThreat(e) || e.k === "getaway" || e.s === "drive") return false;
+    ev.contributors.add(playerId);
+    ev.quiet = 0;
+    if (web) {
+      // strong restraints immobilise outright
+      if (web >= 2) this.set(e, "webbed");
+      else this.webbed(e, web);
+    } else {
+      e.hp -= damage;
+      if (e.hp <= 0) this.set(e, "down");
+      else if (stun > 0) this.set(e, "stagger", stun);
+    }
+    this.fx.push({ kind: "hit", target: e.i, by: playerId, strength: web ? "web" : "heavy" });
+    return true;
+  }
+
+  /** The only way a player loses composure: dodges, knock-downs and recovery are handled here. */
+  hurt(to: string, amount: number, from: number) {
+    const f = this.fighter(to);
+    if (f.down > this.time) return;
+    if (f.dodge >= this.time - 0.05) {
+      f.dodgedAt = this.time;
+      this.fx.push({ kind: "dodged", to, from });
+      return;
+    }
+    f.composure = Math.max(0, f.composure - amount);
+    this.fx.push({ kind: "hurt", to, from, composure: Math.round(f.composure) });
+    if (f.composure <= 0) {
+      f.down = this.time + 6;
+      this.fx.push({ kind: "downed", who: to });
+    }
+  }
+
+  downed(): Record<string, number> {
+    return Object.fromEntries([...this.fighters].filter(([, f]) => f.down > this.time).map(([id, f]) => [id, Math.ceil(f.down - this.time)]));
+  }
+
+  revive(id: string): boolean {
+    const f = this.fighters.get(id);
+    if (!f || f.down <= this.time) return false;
+    f.down = 0;
+    f.composure = 70;
+    this.fx.push({ kind: "revived", who: id });
+    return true;
+  }
+
+  heartbeat(id: string, dt: number, regen: number) {
+    const f = this.fighter(id);
+    if (f.down > this.time) return;
+    if (f.down) { f.down = 0; f.composure = 60; }
+    f.composure = Math.min(100, f.composure + dt * 7 * regen);
+  }
+
+  push(f: CityFx) {
+    this.fx.push(f);
+  }
+
   private set(e: Ent, s: EntState, t = 0) {
     e.s = s;
     e.t = t;
@@ -222,7 +330,7 @@ export class CityDirector {
     this.players = players;
     for (const p of players) {
       const f = this.fighter(p.id);
-      f.composure = Math.min(100, f.composure + dt * 7);
+      this.heartbeat(p.id, dt, p.regen ?? 1);
     }
     const live = this.events.filter((e) => e.phase === "active" || e.phase === "secured").length;
     if (this.time >= this.nextEventAt && players.length && live < (players.length > 2 ? 2 : 1)) {
@@ -284,7 +392,8 @@ export class CityDirector {
       // somewhere along the pavement leaving that corner
       x = nodeX(n) + (this.r() < 0.5 ? n.sx * (8 + this.r() * 50) : 0);
       z = x === nodeX(n) ? nodeZ(n) + n.sz * (8 + this.r() * 50) : nodeZ(n);
-      found = !blocked(this.city, x, z, 2) && this.players.every((q) => dist(q.pos[0], q.pos[2], x, z) > 28) && dist(p.pos[0], p.pos[2], x, z) < 140;
+      // no crimes on the park lawn, where the painted-over streets would put cars on the grass
+      found = !(Math.abs(x) < 182 && z > -722 && z < -268) && !blocked(this.city, x, z, 2) && this.players.every((q) => dist(q.pos[0], q.pos[2], x, z) > 28) && dist(p.pos[0], p.pos[2], x, z) < 140;
     }
     if (!found) return;
     let type = forced ?? CRIME_TYPES[Math.floor(this.r() * CRIME_TYPES.length)];
@@ -346,7 +455,7 @@ export class CityDirector {
         this.fx.push({ kind: held.length ? "secured" : "failed", event: ev.id });
         if (held.length) {
           const share = held.length / suspects.length;
-          for (const id of ev.contributors) this.fx.push({ kind: "reward", to: id, xp: Math.round(XP[ev.type] * share), event: ev.id });
+          for (const id of ev.contributors) this.fx.push({ kind: "reward", to: id, xp: Math.round(XP[ev.type] * share), event: ev.id, type: ev.type, team: ev.contributors.size });
         } else ev.closedFor = 0;
       } else if (ev.age > DURATION) {
         ev.phase = "failed";
@@ -558,13 +667,7 @@ export class CityDirector {
           c.cool = 1.8 + this.r() * 1.4;
           const victim = this.players.find((q) => q.id === c.target);
           if (victim && dist(c.x, c.z, victim.pos[0], victim.pos[2]) < 2.4 && victim.pos[1] < 2) {
-            const f = this.fighter(victim.id);
-            if (f.dodge >= this.time - 0.05) this.fx.push({ kind: "dodged", to: victim.id, from: c.i });
-            else {
-              f.composure = Math.max(0, f.composure - (c.heavy ? 26 : 15));
-              this.fx.push({ kind: "hurt", to: victim.id, from: c.i, composure: f.composure });
-              if (f.composure <= 0) f.composure = 55;
-            }
+            this.hurt(victim.id, c.heavy ? 26 : 15, c.i);
           }
         }
         break;

@@ -1,4 +1,7 @@
 import type { CityFx, CityState } from "@/shared/incidents";
+import { playerKey } from "../progress";
+import type { Profile } from "@/shared/rpg/defs";
+import type { WorldView } from "@/shared/rpg/types";
 import type { ClientMsg, PlayerInfo, RoomSummary, ServerMsg, SuitId, Vec3T } from "@/shared/protocol";
 
 export type NetStatus = "offline" | "connecting" | "connected" | "reconnecting";
@@ -9,6 +12,8 @@ export interface NetState {
   id: string | null;
   room: string | null;
   isPublic: boolean;
+  /** a private authoritative room used for single-player */
+  solo: boolean;
   players: PlayerInfo[];
   rooms: RoomSummary[];
   ping: number;
@@ -21,6 +26,8 @@ export interface NetEvents {
   notice: (kind: "player_join" | "player_leave" | "error", detail: string) => void;
   city?: (city: CityState, composure: number, xp: number) => void;
   fx?: (fx: CityFx[]) => void;
+  world?: (world: WorldView) => void;
+  profile?: (profile: Profile, saved: string) => void;
 }
 
 // `process` only exists when a bundler substitutes it (Next, the Netlify config)
@@ -37,7 +44,7 @@ export const defaultWsUrl = () => env(() => process.env.NEXT_PUBLIC_WS_URL, "");
 
 /** WebSocket when a server URL is configured, otherwise the same protocol over HTTP polling. */
 export class NetClient {
-  state: NetState = { status: "offline", mode: "http", id: null, room: null, isPublic: false, players: [], rooms: [], ping: 0 };
+  state: NetState = { status: "offline", mode: "http", id: null, room: null, isPublic: false, solo: false, players: [], rooms: [], ping: 0 };
   /** snapshot history per remote player, for interpolation */
   history = new Map<string, { at: number; p: PlayerInfo }[]>();
   private ws: WebSocket | null = null;
@@ -53,6 +60,11 @@ export class NetClient {
   private generation = 0;
 
   constructor(private events: NetEvents) {}
+
+  /** is there any server to talk to at all? */
+  available(url = "") {
+    return !!(url || defaultWsUrl()) || !noRelay();
+  }
 
   connect(name: string, suit: SuitId, url = "") {
     this.close();
@@ -76,7 +88,7 @@ export class NetClient {
   }
 
   private hello(): ClientMsg {
-    return { t: "hello", name: this.name, suit: this.suit, token: this.token };
+    return { t: "hello", name: this.name, suit: this.suit, token: this.token, key: playerKey() };
   }
 
   private openSocket() {
@@ -159,6 +171,12 @@ export class NetClient {
     const s = this.state;
     switch (m.t) {
       case "welcome":
+        // a different id means the server restarted: the old room no longer exists
+        if (s.id && s.id !== m.id && s.room) {
+          s.room = null;
+          s.players = [];
+          if (s.solo) this.send({ t: "solo" });
+        }
         this.token = m.token;
         s.id = m.id;
         s.status = "connected";
@@ -166,12 +184,19 @@ export class NetClient {
       case "city":
         this.events.city?.(m.city, m.composure, m.xp);
         return;
+      case "world":
+        this.events.world?.(m.world);
+        return;
+      case "profile":
+        this.events.profile?.(m.profile, m.saved);
+        return;
       case "fx":
         this.events.fx?.(m.fx);
         return;
       case "joined":
         s.room = m.code;
         s.isPublic = m.public;
+        s.solo = m.solo;
         s.players = m.players;
         this.history.clear();
         this.record(m.players);

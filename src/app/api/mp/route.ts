@@ -1,3 +1,4 @@
+import { createStore } from "@/server/store";
 import { RoomHub } from "@/shared/room-core";
 import type { ServerMsg } from "@/shared/protocol";
 
@@ -13,7 +14,7 @@ const g = globalThis as typeof globalThis & {
 
 function store() {
   if (!g.__hub) {
-    const hub = new RoomHub();
+    const hub = new RoomHub(Date.now, createStore());
     g.__hub = { hub, queues: new Map() };
     setInterval(() => hub.tick(6000), 100).unref?.();
   }
@@ -22,8 +23,8 @@ function store() {
 
 const sink = (q: ServerMsg[]) => (m: ServerMsg) => {
   // only the newest snapshot matters for a polling client
-  if (m.t === "snapshot") {
-    const i = q.findIndex((x) => x.t === "snapshot");
+  if (m.t === "snapshot" || m.t === "world" || m.t === "city" || m.t === "profile") {
+    const i = q.findIndex((x) => x.t === m.t);
     if (i >= 0) q.splice(i, 1);
   }
   q.push(m);

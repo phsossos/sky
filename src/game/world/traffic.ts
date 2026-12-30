@@ -306,6 +306,8 @@ export class TrafficView {
       if (((i * 37) % 100) / 100 >= 0.25 + density * 0.75) return;
       const p = carPosition(c);
       if (Math.abs(p.x - cam.x) > range || Math.abs(p.z - cam.z) > range) return;
+      // the streets under the central park are lawn: nothing drives (or collides) there
+      if (Math.abs(p.x) < 168 && p.z > -708 && p.z < -282) return;
       const set = this.meshes[c.type];
       const n = counts[c.type] ?? 0;
       if (n >= CAP) return;

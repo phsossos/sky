@@ -1,19 +1,22 @@
 import { createServer } from "node:http";
 import { WebSocketServer, type WebSocket } from "ws";
+import { createStore } from "../src/server/store";
 import { RoomHub } from "../src/shared/room-core";
 
 const PORT = Number(process.env.PORT ?? 8787);
 const ALLOWED = (process.env.ALLOWED_ORIGINS ?? "*").split(",").map((s) => s.trim());
 const originOk = (o?: string) => ALLOWED.includes("*") || (!!o && ALLOWED.includes(o));
 
-const hub = new RoomHub();
+const store = createStore();
+const first = Number(process.env.FIRST_EVENT_SECONDS) || undefined;
+const hub = new RoomHub(Date.now, store, first);
 
 const http = createServer((req, res) => {
   const origin = req.headers.origin;
   if (origin && originOk(origin)) res.setHeader("Access-Control-Allow-Origin", origin);
   if (req.url === "/health" || req.url === "/") {
     res.writeHead(200, { "content-type": "application/json" });
-    res.end(JSON.stringify({ ok: true, ...hub.stats() }));
+    res.end(JSON.stringify({ ok: true, progress: store.kind, ...hub.stats() }));
     return;
   }
   res.writeHead(404).end();
@@ -78,7 +81,8 @@ for (const sig of ["SIGINT", "SIGTERM"] as const) {
     clearInterval(tick);
     clearInterval(heartbeat);
     for (const ws of wss.clients) ws.close(1012);
-    http.close(() => process.exit(0));
-    setTimeout(() => process.exit(0), 1500).unref();
+    // write progress before exiting so a redeploy loses nothing
+    void hub.flushProfiles().finally(() => http.close(() => process.exit(0)));
+    setTimeout(() => process.exit(0), 2500).unref();
   });
 }

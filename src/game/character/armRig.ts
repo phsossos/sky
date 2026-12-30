@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import type { MoveState, SuitId } from "@/shared/protocol";
+import { sampleArm, type ClipName } from "./actions";
 import { handFrame } from "./animator";
 import { BONE, heroArmGeometry, skinned, variantInfo } from "./human";
 import { POSES, type ArmPose, type PoseName, type V3 } from "./handPoses";
@@ -177,6 +178,8 @@ export interface ArmsState {
   interact: number;
   landing: number;
   released: number;
+  /** a running keyframed action and its progress */
+  clip?: { name: ClipName; u: number } | null;
   /** wall contact targets in camera space, [left, right] */
   wall: { pos: THREE.Vector3; dir: THREE.Vector3; up: THREE.Vector3 }[] | null;
   lookVel: { x: number; y: number };
@@ -231,7 +234,9 @@ export class Arms {
       if ((s.heavy ?? 0) > 0) { name = s.heavy! > 0.3 ? "windup" : "slam"; rate = 24; }
       if (this.override) name = this.override;
 
-      const p = clonePose(POSES[name]);
+      if (s.clip && !this.override) rate = 28;
+      const p = s.clip && !this.override ? sampleArm(s.clip.name, s.clip.u, arm.side === 1 ? "r" : "l") : clonePose(POSES[name]);
+      if (s.clip && !this.override) name = "idle";
       const t = s.time;
       const ph = arm.side === 1 ? 0 : Math.PI;
       // breathing and locomotion cycles

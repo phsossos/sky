@@ -3,7 +3,8 @@
 import { useRef, useState, type PointerEvent as RPE } from "react";
 import type { Engine } from "@/game/engine";
 import type { T } from "@/game/i18n";
-import { DEFAULT_LAYOUT, TOUCH_BUTTONS, type Settings, type TouchButton } from "@/game/settings";
+import { DEFAULT_LAYOUT, SLOT_BUTTONS, TOUCH_BUTTONS, type Settings, type TouchButton } from "@/game/settings";
+import type { AbilityId } from "@/shared/rpg/abilities";
 
 type Id = TouchButton | "stick";
 
@@ -14,7 +15,10 @@ const place = (s: Settings, id: Id) => {
 
 const COMBAT: TouchButton[] = ["punch", "heavy", "dodge", "web"];
 
-export function TouchControls({ engine, settings, t, combat }: { engine: Engine; settings: Settings; t: T; combat: boolean }) {
+export function TouchControls({ engine, settings, t, combat, owned }: { engine: Engine; settings: Settings; t: T; combat: boolean; owned: AbilityId[] }) {
+  // unlocked abilities only, so a new hero is not faced with a wall of buttons
+  const slot = (b: TouchButton) => (SLOT_BUTTONS as readonly string[]).indexOf(b);
+  const shown = (b: TouchButton) => (slot(b) >= 0 ? owned.includes(settings.slots[slot(b)]) : b === "dash" ? owned.includes("dash") || owned.includes("walllaunch") : true);
   const [knob, setKnob] = useState({ x: 0, y: 0 });
   const stickId = useRef<number | null>(null);
   const lookId = useRef<{ id: number; x: number; y: number } | null>(null);
@@ -70,7 +74,7 @@ export function TouchControls({ engine, settings, t, combat }: { engine: Engine;
         <i style={{ transform: `translate(${knob.x * 34}px, ${knob.y * 34}px)` }} />
       </div>
       {/* combat actions only appear near suspects, keeping the screen clear while travelling */}
-      {TOUCH_BUTTONS.filter((b) => combat || b === "punch" || !COMBAT.includes(b)).map((b) => (
+      {TOUCH_BUTTONS.filter((b) => shown(b) && (combat || b === "punch" || !COMBAT.includes(b))).map((b) => (
         <button
           key={b}
           className={`tbtn ${b} ${COMBAT.includes(b) ? "fight" : ""}`}
@@ -83,7 +87,7 @@ export function TouchControls({ engine, settings, t, combat }: { engine: Engine;
           onPointerCancel={() => engine.unpress(b)}
           onContextMenu={(e) => e.preventDefault()}
         >
-          {t(b)}
+          {slot(b) >= 0 ? t(`ab_${settings.slots[slot(b)]}`) : t(b)}
         </button>
       ))}
     </div>

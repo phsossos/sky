@@ -1,41 +1,37 @@
 # Testing report
 
-## Automated (`node --import tsx --test tests/*.test.ts`, 14 tests)
+## Automated: `node --import tsx --test tests/*.test.ts` (60 tests, all passing)
+Set `DATABASE_URL` to include the PostgreSQL test; it is skipped otherwise.
 
-- Hand mesh, both sides: single connected surface, no holes, normalised weights, every bone used.
-- Fingers share skin only in the web space next to the knuckles.
-- Every pose, plus 3000 random orientations: wrist bend and forearm twist within limits, wrist stays attached.
-- Physics: city determinism, landing, swing rope length and momentum, climb and vault, zip, ceiling crawl, two minutes of random play checking for clipping (a small tolerance is allowed).
-- Rooms: private rooms hidden, late join, teleport rejection, resume, expiry.
-- Real WebSocket server with two clients: join, snapshots, disconnect, health check.
+- **Existing:** hand mesh, arm poses, character rigs, physics, city incidents, rooms, real two-client WebSocket server.
+- **Progression:** XP curve, thresholds and cap, point grants, duplicate reward keys, one-time finds, diminishing returns, skill prerequisites/level/points/reset, every skill has an effect, stat caps, forged profile rejection.
+- **Movement:** air dash charges, wall launch, aerial recovery, Skyrush, locked abilities do nothing, landing classification.
+- **Animation:** 30+ clips are replicated in multiplayer; sampled first-person frames keep wrists attached and within bend limits; third-person bone rotations stay finite.
+- **Events:** lifecycle, wave caps, every alien class, Overlord stages, each boss mechanic, telegraph dodging, defeat, participation-based and single rewards, ability validation, revival, ring course.
+- **Rooms and saves:** shared boss, forged messages ignored, late join, resume, private solo rooms, pause, server-chosen rally, unlocks surviving restart, file and PostgreSQL stores.
 
-## Browser (headless Chromium, software WebGL)
+One assertion in `tests/city-multiplayer.test.ts` changed: the session XP is now the server profile total (which includes the civilian bonus), not the raw incident reward.
 
-- Hand poses screenshotted: a first-person contact sheet of all 18 library poses, plus extra angles for some.
-- In game: menu, high swing, street level, wall grip, desktop two-player view, phone-sized touch layout, Vietnamese menu, portrait rotate prompt.
-- Two browsers over the HTTP relay: room join and matching remote position.
-- Static Netlify bundle + WebSocket server: deep link, join by code, disconnect removal, no console errors.
-- Scene load at 1400 m view distance with shadows: about 390 draw calls and 2 million triangles.
+## Browser: headless Chromium with software WebGL
+- Menu, play, character menu, unlock, stat upgrade, animation preview, Vietnamese, 844×390 touch layout.
+- Animations and all four bosses, the mothership and an invasion viewed in game (screenshots).
+- Real keys for air dash and Skyrush; falls producing normal, braced heavy and braced hero landings.
+- Static build + WebSocket server + PostgreSQL with three browser clients: shared Architect fight (both heroes' damage on one health bar, identical state), late join, reload restoring XP, disconnect removal.
 
-Scripts: `qa/shoot.mjs` (after `npx vite build -c qa/vite.config.ts`), `qa/game.mjs`, `qa/static.mjs`. They expect Playwright in `/tmp/qa` or a `PLAYWRIGHT` path.
+Screenshots in `docs/screenshots/` were staged with QA hooks (`?qa=1`): level and skills granted, clips frozen at a chosen instant, event timers skipped. They show rendering, not a played-through game.
 
 ## Not verified
-
-- **Frame rate on real hardware.** The test machine had no GPU (1–3 FPS in software), so performance and the preset recommendations are untuned.
-- **Real phones and iOS Safari.** Touch and portrait were emulated. Real multitouch, orientation lock and fullscreen were not tried.
-- **Audio** was never listened to.
-- **Feel** of swinging, camera and animation blending in real time: only physics tests and still frames.
-- Layout editor dragging, suit switching in a live match, reconnect after a dropped network in a browser.
-- Deployment on actual Netlify/Render accounts.
+- **Frame rate on real hardware.** The test machine rendered at about 2 FPS in software. Draw calls rose from about 120 (park) to 160 (first invasion wave).
+- **Feel:** animation timing, camera motion, difficulty and XP pacing have not been judged in real-time play. Expect to tune boss health and damage.
+- **Audio** was not listened to.
+- **Real phones / iOS Safari.**
+- **A boss fought to the end by browser clients.** Full fights, all stages and rewards are covered by simulation and room tests.
+- **Netlify and Render deployment.** Not performed; only the builds and the server were run locally.
 
 ## Known limitations
-
-- Visual quality is a stylised browser game, well short of a AAA title. Facades are procedural shaders; up close, windows are flat.
-- Animation is procedural (pose targets and code cycles), not motion capture. Remote and menu characters are simpler than the first-person arms.
-- Custom box collision instead of Rapier. Roof domes, cones, cables, water towers and trees have no collision.
-- Streaming is visibility culling by distance plus frustum culling. The city is generated at load. No occlusion culling or true mesh LOD.
-- "Ambient occlusion" is height-based darkening; reflections are a sky environment map.
-- The server validates movement speed and bounds but does not simulate physics, so it is not cheat-proof. No player-to-player collision or combat; punching only kicks up dust.
-- No pedestrians; traffic is decorative and passes through the player.
-- Weather and time of day are per player, not synchronised.
-- The HTTP relay needs a single server instance.
+- Animation is procedural keyframes, not motion capture. Visual quality is stylised, well short of AAA.
+- Movement (including abilities) is simulated by the client. The server limits speed and validates combat, but a modified client could fake dashes, stamina, web fluid, positions within the speed limit, and therefore ring courses and finds.
+- Police squads and emergency crews are simple: police fire stun shots that cannot finish an alien; medics and firefighters only marshal civilians, and are not synchronised between players.
+- Ordinary civilians and traffic are local to each player. Distant pedestrians are low-detail instances.
+- Aliens use direct steering, not pathfinding; they are built for the open park arenas.
+- One server instance only; rooms and live events are lost on restart (profiles are not).

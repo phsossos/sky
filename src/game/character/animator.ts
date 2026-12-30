@@ -3,12 +3,13 @@
  * (+Z forward, +Y up, x = outward), so any two poses blend without joint flips.
  */
 import * as THREE from "three";
+import { CLIPS, isClip, span, type BodyPose, type ClipName } from "./actions";
 import { BONE, variantInfo } from "./human";
 
 export type Anim =
   | "idle" | "walk" | "run" | "talk" | "phone" | "sit" | "wave" | "react" | "look" | "flee" | "steal"
   | "guard" | "windup" | "punchL" | "punchR" | "kick" | "dodge" | "stagger" | "down" | "surrender" | "webbed" | "arrested" | "arrest"
-  | "swing" | "wall" | "jump" | "fall" | "land" | "zip" | "trick" | "perch";
+  | "swing" | "wall" | "jump" | "fall" | "zip" | "trick" | "perch" | ClipName;
 
 export interface AnimParams {
   /** metres travelled, drives gait cycles */
@@ -28,7 +29,29 @@ const UAL = 9, FAL = 12, UAR = 15, FAR = 18, THL = 21, SHL = 24, THR = 27, SHR =
 const set = (p: Float32Array, at: number, x: number, y: number, z: number) => { p[at] = x; p[at + 1] = y; p[at + 2] = z; };
 const pitch = (p: Float32Array, at: number, a: number, out: number) => set(p, at, out, -Math.cos(a), Math.sin(a));
 
+const bodyA = new Float32Array(SIZE), bodyB = new Float32Array(SIZE);
+
+/** A relaxed standing pose overridden by whatever the key specifies. */
+function keyPose(p: Float32Array, k: BodyPose) {
+  p.fill(0);
+  set(p, UAL, ...(k.ual ?? [0.17, -1, 0.02])); set(p, UAR, ...(k.uar ?? [0.17, -1, 0.02]));
+  set(p, FAL, ...(k.fal ?? [0.07, -1, 0.2])); set(p, FAR, ...(k.far ?? [0.07, -1, 0.2]));
+  set(p, THL, ...(k.thl ?? [0.035, -1, 0])); set(p, THR, ...(k.thr ?? [0.035, -1, 0]));
+  set(p, SHL, ...(k.shl ?? [0.02, -1, -0.02])); set(p, SHR, ...(k.shr ?? [0.02, -1, -0.02]));
+  set(p, SP_X, ...(k.sp ?? [0, 0, 0]));
+  p[ROOT_Y] = k.y ?? 0; p[ROOT_X] = k.lean ?? 0; p[ROOT_YAW] = k.yaw ?? 0; p[ROOT_Z] = k.tilt ?? 0;
+  p[HEAD_X] = k.head?.[0] ?? 0; p[HEAD_Y] = k.head?.[1] ?? 0;
+  p[CURL_L] = p[CURL_R] = k.curl ?? 0.35;
+}
+
 export function buildPose(p: Float32Array, anim: Anim, t: number, o: AnimParams) {
+  if (isClip(anim)) {
+    const [a, z, k] = span(CLIPS[anim].body, o.progress ?? 0);
+    keyPose(bodyA, a);
+    keyPose(bodyB, z);
+    for (let i = 0; i < SIZE; i++) p[i] = bodyA[i] + (bodyB[i] - bodyA[i]) * k;
+    return p;
+  }
   p.fill(0);
   const seed = o.seed ?? 0;
   const breathe = Math.sin(t * 1.6 + seed);
@@ -142,12 +165,6 @@ export function buildPose(p: Float32Array, anim: Anim, t: number, o: AnimParams)
       set(p, UAL, 0.75, -0.5, 0.3);
       break;
     }
-    case "dodge":
-      guard();
-      p[ROOT_Y] = -0.32; p[SP_X] = 0.45; p[SP_Z] = 0.45;
-      set(p, THL, 0.5, -0.8, 0.45); set(p, SHL, 0.1, -0.85, -0.55);
-      set(p, THR, 0.55, -0.8, 0.1); set(p, SHR, 0.15, -0.8, -0.6);
-      break;
     case "stagger":
       p[SP_X] = -0.38 + Math.sin(t * 11) * 0.04; p[ROOT_X] = -0.12; p[HEAD_X] = -0.25; p[ROOT_Z] = Math.sin(t * 6) * 0.08;
       set(p, UAL, 0.8, -0.55, -0.15); set(p, UAR, 0.75, -0.62, 0.1);
@@ -211,11 +228,10 @@ export function buildPose(p: Float32Array, anim: Anim, t: number, o: AnimParams)
       set(p, THL, 0.2, -0.9, 0.35); set(p, SHL, 0.06, -0.85, -0.5); set(p, THR, 0.2, -0.96, -0.06); set(p, SHR, 0.06, -0.8, -0.58);
       p[ROOT_X] = 0.18; p[CURL_L] = p[CURL_R] = 0.15;
       break;
-    case "land":
     case "perch":
-      p[ROOT_Y] = anim === "perch" ? -0.56 : -0.45;
+      p[ROOT_Y] = -0.56;
       p[SP_X] = 0.42 + breathe * 0.015; p[HEAD_X] = -0.3;
-      if (anim === "perch") p[HEAD_Y] = Math.sin(t * 0.31) * 0.6;
+      p[HEAD_Y] = Math.sin(t * 0.31) * 0.6;
       set(p, THL, 0.5, -0.06, 0.86); set(p, SHL, 0.02, -0.92, -0.4);
       set(p, THR, 0.44, -0.3, 0.84); set(p, SHR, 0.04, -0.88, -0.48);
       set(p, UAL, 0.28, -0.78, 0.56); set(p, FAL, -0.3, -0.7, 0.65);
@@ -305,7 +321,9 @@ export class HumanAnimator {
   update(dt: number, anim: Anim, t: number, o: AnimParams = {}, rate = 10) {
     buildPose(this.tgt, anim, t, o);
     const attack = anim === "punchL" || anim === "punchR" || anim === "kick";
-    const k = this.first || anim === "trick" ? 1 : 1 - Math.exp(-(attack ? 30 : anim === "walk" || anim === "run" ? 16 : rate) * dt);
+    // clips carry their own easing, so they are followed tightly; the spin must not be low-passed
+    const clip = isClip(anim);
+    const k = this.first || anim === "trick" || anim === "tempest" || anim === "dash2" ? 1 : 1 - Math.exp(-(clip ? 24 : attack ? 30 : anim === "walk" || anim === "run" ? 16 : rate) * dt);
     this.first = false;
     const c = this.cur;
     for (let i = 0; i < SIZE; i++) c[i] += (this.tgt[i] - c[i]) * k;

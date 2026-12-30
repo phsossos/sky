@@ -34,6 +34,21 @@ export function Hud({ data, t, room, ping }: { data: HudData; t: T; room: string
       c.arc(data.x + (e.x - data.x) * k, data.z + (e.z - data.z) * k, 16, 0, Math.PI * 2);
       c.fill();
     }
+    if (data.major) {
+      // the event beacon stays on the rim until you are close
+      const e = data.major, d = Math.hypot(e.x - data.x, e.z - data.z), k = d > 240 ? 240 / d : 1;
+      c.strokeStyle = "#ff4fc0";
+      c.lineWidth = 9;
+      c.beginPath();
+      c.arc(data.x + (e.x - data.x) * k, data.z + (e.z - data.z) * k, 22, 0, Math.PI * 2);
+      c.stroke();
+    }
+    c.fillStyle = "#ff77d0";
+    for (const [x, z] of data.blips) {
+      c.beginPath();
+      c.arc(x, z, 8, 0, Math.PI * 2);
+      c.fill();
+    }
     for (const o of data.others) {
       c.fillStyle = "#ffb12b";
       c.beginPath();
@@ -78,7 +93,7 @@ export function Hud({ data, t, room, ping }: { data: HudData; t: T; room: string
         <span><small>{t("speed")}</small>{data.speed} km/h</span>
         <span><small>{t("altitude")}</small>{data.altitude} m</span>
         <span><small>{t("glimmers")}</small>{data.glimmers}/{data.total}</span>
-        <span><small>{t("rep")}</small>{data.xp} XP</span>
+        <span><small>XP</small>{data.xp}</span>
       </div>
       <canvas ref={map} width={168} height={168} className="minimap" />
       <div className="net-tag">{data.fps} FPS{room ? ` · ${room} · ${ping} ms` : ""}</div>

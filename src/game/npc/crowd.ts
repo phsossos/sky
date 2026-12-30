@@ -6,11 +6,12 @@ import * as THREE from "three";
 import { blocked, line, mayCross, nearestNode, neighbors, nodeX, nodeZ, type Node } from "@/shared/nav";
 import { isThreat, type CityState } from "@/shared/incidents";
 import type { Anim } from "../character/animator";
-import { civilianLook, POLICE_LOOKS } from "../character/human";
+import { civilianLook, POLICE_LOOKS, type Look } from "../character/human";
 import { BLOCKS, PITCH, rng, type City } from "../world/cityData";
 import { PersonPool, type Person } from "./person";
 
-export type Activity = "walk" | "talk" | "phone" | "sit" | "entrance" | "roof" | "park" | "patrol";
+export type Activity = "walk" | "talk" | "phone" | "sit" | "entrance" | "roof" | "park" | "patrol" | "responder";
+export interface Danger { x: number; z: number; r: number }
 
 export interface Civilian {
   activity: Activity;
@@ -31,7 +32,11 @@ export interface Civilian {
   wait?: number;
 }
 
-const LOOKS = Array.from({ length: 16 }, (_, i) => civilianLook(i));
+const LOOKS = Array.from({ length: 40 }, (_, i) => civilianLook(i));
+/** emergency personnel who arrive when something major is happening */
+const MEDIC: Look = { variant: 4, skin: 0xb9835f, hair: 0x2a1a10, hairStyle: "bun", top: 0xe9ecee, bottom: 0x1f4f4a, shoes: 0x151515, sleeves: "short", stripes: 0xd23a2e, bag: 0xc0392b, gloves: 0x3b7dd8 };
+const FIREFIGHTER: Look = { variant: 2, skin: 0x8d5a3b, hair: 0x14110f, hairStyle: "buzz", top: 0x8a6a22, bottom: 0x6f561d, shoes: 0x111111, sleeves: "long", stripes: 0xe8f23a, hat: { color: 0xc4261d, kind: "cap" }, gloves: 0x2a2118 };
+const RESPONDERS = [MEDIC, FIREFIGHTER, POLICE_LOOKS[0], POLICE_LOOKS[1]];
 const BENCH = 9.45;
 /** the green: blocks 9..12 x 3..7 */
 const PARK = { minX: line(9) + 12, maxX: line(13) - 12, minZ: line(3) + 12, maxZ: line(8) - 12 };
@@ -79,7 +84,7 @@ export class Crowd {
       return true;
     }
     // a few officers on foot patrol, standing watch at corners between beats
-    if (this.list.filter((c) => c.activity === "patrol").length < 2 && r() < 0.12) {
+    if (this.list.filter((c) => c.activity === "patrol").length < 4 && r() < 0.12) {
       const node = nearestNode(sx, sz);
       this.list.push({ activity: "patrol", x: nodeX(node), y: 0, z: nodeZ(node), h: r() * 6.28, node, prev: null, speed: 1.15, seed: r() * 10, react: 0, reaction: null, mode: "calm", v: 0, person: null, wait: 5 + r() * 9 });
       return true;
@@ -129,13 +134,27 @@ export class Crowd {
     return true;
   }
 
-  update(dt: number, time: number, player: { pos: number[]; vel: number[] }, camera: THREE.Vector3, budget: number, state: CityState | null) {
+  private responding = false;
+  private dispatch(danger: Danger) {
+    for (let i = 0; i < 8; i++) {
+      const x = danger.x + (i - 3.5) * 7, z = danger.z + Math.min(95, danger.r) + (i % 3) * 4;
+      this.list.push({ activity: "responder", x, y: 0, z, h: Math.PI, node: nearestNode(x, z), prev: null, speed: 3.4, seed: i, react: 0, reaction: null, mode: "calm", v: 0, person: null, goal: [danger.x + (i - 3.5) * 9, danger.z + 40 + (i % 3) * 6] });
+    }
+  }
+
+  update(dt: number, time: number, player: { pos: number[]; vel: number[] }, camera: THREE.Vector3, budget: number, state: CityState | null, danger: Danger | null = null) {
     const [px, py, pz] = player.pos;
     const initial = this.list.length === 0;
     for (let tries = 0; this.list.length < budget && tries < (initial ? budget * 4 : 3); tries++) this.spawn(px, pz, initial);
+    if (danger && !this.responding && Math.hypot(px - danger.x, pz - danger.z) < 220) {
+      this.responding = true;
+      this.dispatch(danger);
+    } else if (!danger) this.responding = false;
     for (let i = this.list.length - 1; i >= 0; i--) {
       const c = this.list[i];
-      if (Math.hypot(c.x - px, c.z - pz) > 125 || i >= budget + 1) {
+      // responders stay for the duration; everyone else streams with the player
+      const keep = c.activity === "responder" ? !!danger && Math.hypot(c.x - px, c.z - pz) < 260 : Math.hypot(c.x - px, c.z - pz) <= 125 && i < budget + 1;
+      if (!keep) {
         if (c.person) this.pool.release(c.person);
         this.list.splice(i, 1);
       }
@@ -149,7 +168,8 @@ export class Crowd {
       const toPlayer = Math.hypot(c.x - px, c.z - pz);
       const threat = c.y === 0 ? threats.find((t) => Math.hypot(t.x - c.x, t.z - c.z) < 11 && t.s !== "acting") : undefined;
       const scene = c.y === 0 ? scenes.find((e) => Math.hypot(e.x - c.x, e.z - c.z) < 32) : undefined;
-      c.mode = threat ? "flee" : scene && c.seed < 4.5 ? "gather" : "calm";
+      const alarm = c.y === 0 && c.activity !== "responder" && danger && Math.hypot(c.x - danger.x, c.z - danger.z) < danger.r ? danger : undefined;
+      c.mode = threat || alarm ? "flee" : scene && c.seed < 4.5 ? "gather" : "calm";
       c.react = Math.max(0, c.react - dt);
       if (toPlayer < 5 && Math.abs(py - c.y) < 3 && !c.react) {
         if (impact > 11) { c.reaction = "react"; c.react = 1.6; }
@@ -159,11 +179,23 @@ export class Crowd {
       let anim: Anim = c.activity === "talk" ? "talk" : c.activity === "phone" ? "phone" : c.activity === "sit" ? "sit" : "idle";
       let lookYaw: number | undefined, lookPitch: number | undefined;
       let vx = 0, vz = 0;
-      if (c.mode === "flee" && threat) {
-        const d = Math.hypot(c.x - threat.x, c.z - threat.z) || 1;
-        vx = ((c.x - threat.x) / d) * 4.2;
-        vz = ((c.z - threat.z) / d) * 4.2;
+      const from = threat ?? alarm;
+      if (c.mode === "flee" && from) {
+        const d = Math.hypot(c.x - from.x, c.z - from.z) || 1;
+        vx = ((c.x - from.x) / d) * 4.2;
+        vz = ((c.z - from.z) / d) * 4.2;
         anim = "flee";
+      } else if (c.activity === "responder" && c.goal) {
+        const d = Math.hypot(c.goal[0] - c.x, c.goal[1] - c.z);
+        if (d > 1.2) {
+          vx = ((c.goal[0] - c.x) / d) * c.speed;
+          vz = ((c.goal[1] - c.z) / d) * c.speed;
+          anim = "run";
+        } else {
+          // on station: wave people away from the danger
+          anim = c.seed % 2 ? "wave" : "talk";
+          c.h = 0;
+        }
       } else if (c.mode === "gather" && scene) {
         const dx = scene.x - c.x, dz = scene.z - c.z, d = Math.hypot(dx, dz) || 1;
         const want = 11 + c.seed % 3 * 2;
@@ -225,7 +257,7 @@ export class Crowd {
         if (c.person) { this.pool.release(c.person); c.person = null; }
         continue;
       }
-      c.person ??= this.pool.acquire(c.activity === "patrol" ? POLICE_LOOKS[Math.floor(c.seed) % POLICE_LOOKS.length] : LOOKS[Math.floor(c.seed * 1.6 + i) % LOOKS.length]);
+      c.person ??= this.pool.acquire(c.activity === "responder" ? RESPONDERS[c.seed % 4] : c.activity === "patrol" ? POLICE_LOOKS[Math.floor(c.seed) % POLICE_LOOKS.length] : LOOKS[Math.floor(c.seed * 4 + i) % LOOKS.length]);
       c.person.dist += c.v * dt;
       c.person.group.position.set(c.x, c.y, c.z);
       c.person.group.rotation.y = c.h;

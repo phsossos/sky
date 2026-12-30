@@ -4,6 +4,8 @@ export const PITCH = 90;
 export const STREET = 20;
 export const HALF = (BLOCKS * PITCH) / 2; // 990
 export const CHUNK_BLOCKS = 2;
+/** open ground in the central park reserved for major events (kept clear of the pond and trees) */
+export const PARK_ARENAS = { invasion: { x: 0, z: -575 }, architect: { x: 0, z: -335 }, siege: { x: -60, z: -620 } };
 
 export type Style = 0 | 1 | 2 | 3 | 4 | 5; // brick, glass, limestone, deco, dark, plain (props/bridge)
 
@@ -198,6 +200,9 @@ export function getCity(): City {
     const b = roofs[Math.floor(r() * roofs.length)];
     city.glimmers.push([b.minX + 2.5, b.maxY + 1.4, b.minZ + 2.5]);
   }
+
+  // filtered after generation so the seeded layout stays identical
+  city.trees = city.trees.filter(([x, , z]) => Object.values(PARK_ARENAS).every((a) => Math.hypot(x - a.x, z - a.z) > 34));
 
   for (const b of city.boxes) {
     for (let gx = Math.floor(b.minX / CELL); gx <= Math.floor(b.maxX / CELL); gx++)

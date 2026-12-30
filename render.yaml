@@ -13,3 +13,7 @@ services:
         value: "22"
       - key: ALLOWED_ORIGINS
         sync: false
+      # PostgreSQL connection string for persistent progression (see docs/DEPLOY.md).
+      # Without it progress goes to a local file, which Render erases on every deploy.
+      - key: DATABASE_URL
+        sync: false

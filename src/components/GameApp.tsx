@@ -8,11 +8,14 @@ import type { NetState } from "@/game/net/client";
 import { isTouch, loadSettings, saveSettings, type Settings } from "@/game/settings";
 import { SUIT_IDS } from "@/shared/protocol";
 import { Hud } from "./Hud";
+import CharacterMenu from "./CharacterMenu";
+import RpgHud, { type LevelUp, type Reward } from "./RpgHud";
+import type { Profile } from "@/shared/rpg/defs";
 import { ControlsList, SettingsPanel } from "./SettingsPanel";
 import { LayoutEditor, TouchControls } from "./TouchControls";
 import "./game.css";
 
-type Screen = "loading" | "menu" | "multiplayer" | "suits" | "settings" | "credits" | "play" | "pause";
+type Screen = "loading" | "menu" | "multiplayer" | "suits" | "settings" | "credits" | "play" | "pause" | "character";
 
 export default function GameApp() {
   const host = useRef<HTMLDivElement>(null);
@@ -31,6 +34,10 @@ export default function GameApp() {
   const [portrait, setPortrait] = useState(false);
   const [allowPortrait, setAllowPortrait] = useState(false);
   const [editing, setEditing] = useState(false);
+  const [progress, setProgress] = useState<{ profile: Profile; saved: string } | null>(null);
+  const [levelUp, setLevelUp] = useState<LevelUp | null>(null);
+  const [rewards, setRewards] = useState<Reward[]>([]);
+  const rewardId = useRef(0);
   const screenRef = useRef(screen);
   const langRef = useRef<"en" | "vi">("en");
 
@@ -57,6 +64,20 @@ export default function GameApp() {
         const e: Engine = new Engine(host.current, s, {
           hud: setHud,
           notice: (k, extra) => notify(extra ? `${tr()(k as Key)} ${extra}` : tr()(k as Key)),
+          profile: (profile, saved) => setProgress({ profile: structuredClone(profile), saved }),
+          reward: (r) => {
+            const lines: string[] = [];
+            if (r.amount) lines.push(`+${r.amount} XP · ${tr()(`r_${r.reason}` as Key)}`);
+            for (const a of r.achievements) lines.push(`★ ${tr()("achieved")}: ${tr()(`ac_${a}` as Key)}`);
+            const added = lines.map((text) => ({ id: ++rewardId.current, text }));
+            setRewards((list) => [...list, ...added].slice(-5));
+            setTimeout(() => setRewards((list) => list.filter((x) => !added.some((y) => y.id === x.id))), 4200);
+            if (r.levels.length) {
+              const id = ++rewardId.current;
+              setLevelUp({ level: r.levels[r.levels.length - 1], id });
+              setTimeout(() => setLevelUp((l) => (l?.id === id ? null : l)), 3500);
+            }
+          },
           pause: () => {
             if (screenRef.current === "play") { e.setPaused(true); setScreen("pause"); }
             else if (screenRef.current === "pause") { e.setPaused(false); setScreen("play"); }
@@ -67,6 +88,7 @@ export default function GameApp() {
         });
         engineRef.current = e;
         setEngine(e);
+        e.refreshProfile();
         setScreen("menu");
         if (new URLSearchParams(location.search).has("qa")) (window as unknown as { __game: Engine }).__game = e;
       } catch (err) {
@@ -132,18 +154,49 @@ export default function GameApp() {
     setScreen("play");
   };
   const resume = () => { click(); engine?.setPaused(false); setScreen("play"); };
-  const quit = () => { engine?.net.close(); engine?.setPlaying(false); setNet(null); go("menu"); };
+  const quit = () => { engine?.quit(); go("menu"); };
 
   const openMultiplayer = (from: "menu" | "pause") => {
     sub("multiplayer", from);
-    if (engine && settings && engine.net.state.status === "offline") {
-      engine.net.connect(settings.name, settings.suit, settings.serverUrl);
+    if (engine && settings) {
+      if (engine.net.state.status === "offline") engine.net.connect(settings.name, settings.suit, settings.serverUrl);
       engine.net.send({ t: "list" });
     }
   };
 
+  const openCharacter = useCallback(() => {
+    const from = screenRef.current;
+    if (from !== "menu" && from !== "play" && from !== "pause") return;
+    engineRef.current?.audio.unlock();
+    engineRef.current?.audio.ui();
+    setBack(from === "menu" ? "menu" : "pause");
+    if (from === "play") engineRef.current?.setPaused(true);
+    setScreen("character");
+  }, []);
+  const closeCharacter = () => {
+    if (back === "menu") setScreen("menu");
+    else { engine?.setPaused(false); setScreen("play"); }
+  };
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement) return;
+      if (e.code === "KeyM" || e.code === "Tab") {
+        if (screenRef.current === "character") {
+          if (e.code === "Tab") return; // keep keyboard navigation inside the menu
+          e.preventDefault();
+          setScreen((s) => (s === "character" ? "pause" : s));
+        } else if (screenRef.current === "play" || screenRef.current === "pause" || screenRef.current === "menu") {
+          e.preventDefault();
+          openCharacter();
+        }
+      } else if (e.code === "Escape" && screenRef.current === "character") setScreen("pause");
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, [openCharacter]);
+
   // joining a room drops you straight into the city
-  const room = net?.room ?? null;
+  const room = net?.room && !net.solo ? net.room : null;
   const lastRoom = useRef<string | null>(null);
   useEffect(() => {
     if (room && room !== lastRoom.current && screenRef.current === "multiplayer") {
@@ -168,6 +221,11 @@ export default function GameApp() {
           </div>
         )}
 
+        {screen === "character" && engine && settings && progress && (
+          <CharacterMenu engine={engine} profile={progress.profile} saved={progress.saved} settings={settings} hud={hud} t={t} onChange={change}
+            onClose={closeCharacter} onPlay={back === "menu" ? play : resume} />
+        )}
+
         {screen === "menu" && settings && (
           <div className="menu">
             <header>
@@ -176,6 +234,7 @@ export default function GameApp() {
             </header>
             <nav>
               <button onClick={play}>{t("play")}</button>
+              <button onClick={openCharacter}>{t("character")}</button>
               <button onClick={() => openMultiplayer("menu")}>{t("multiplayer")}</button>
               <button onClick={() => sub("suits", "menu")}>{t("suits")}</button>
               <button onClick={() => sub("settings", "menu")}>{t("settings")}</button>
@@ -187,8 +246,9 @@ export default function GameApp() {
           </div>
         )}
 
-        {inGame && hud && <Hud data={hud} t={t} room={net?.room ?? null} ping={net?.ping ?? 0} />}
-        {screen === "play" && engine && settings && touch && <TouchControls engine={engine} settings={settings} t={t} combat={!!hud?.combat} />}
+        {inGame && hud && <Hud data={hud.major?.boss ? { ...hud, events: [] } : hud} t={t} room={room} ping={net?.ping ?? 0} />}
+        {inGame && hud && <RpgHud data={hud} t={t} levelUp={levelUp} rewards={rewards} onMenu={openCharacter} />}
+        {screen === "play" && engine && settings && touch && <TouchControls engine={engine} settings={settings} t={t} combat={!!hud?.combat || !!hud?.major} owned={hud?.abilities.map((a) => a.id) ?? []} />}
         {screen === "play" && touch && (
           <button className="pause-btn" aria-label={t("paused")} onClick={() => { engine?.setPaused(true); setScreen("pause"); }}>❚❚</button>
         )}
@@ -197,8 +257,9 @@ export default function GameApp() {
         {screen === "pause" && (
           <div className="panel pause">
             <h2>{t("paused")}</h2>
-            {net?.room && <p className="note">{t("pausedNote")}</p>}
+            {room && <p className="note">{t("pausedNote")}</p>}
             <button className="primary" onClick={resume}>{t("resume")}</button>
+            <button onClick={openCharacter}>{t("character")}</button>
             <button onClick={() => openMultiplayer("pause")}>{t("multiplayer")}</button>
             <button onClick={() => sub("suits", "pause")}>{t("suits")}</button>
             <button onClick={() => sub("settings", "pause")}>{t("settings")}</button>
@@ -248,16 +309,16 @@ export default function GameApp() {
                     if (!engine.net.state.room) engine.net.connect(settings.name, settings.suit, settings.serverUrl);
                   }} />
                 </label>
-                {net?.room ? (
+                {net && room ? (
                   <>
-                    <p className="room-code">{t("roomCode")}: <strong>{net.room}</strong></p>
+                    <p className="room-code">{t("roomCode")}: <strong>{room}</strong></p>
                     <h3>{t("players")} ({net.players.length})</h3>
                     <ul className="players">
                       {net.players.map((p) => (
                         <li key={p.id}>{p.name}{p.id === net.id ? " ★" : ""}{p.away ? ` (${t("away")})` : ""}</li>
                       ))}
                     </ul>
-                    <button onClick={() => engine.net.send({ t: "leave" })}>{t("leave")}</button>
+                    <button onClick={() => engine.leaveRoom()}>{t("leave")}</button>
                     <button className="primary" onClick={back === "pause" ? resume : play}>{t("play")}</button>
                   </>
                 ) : (

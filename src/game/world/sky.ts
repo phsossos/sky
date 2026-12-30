@@ -24,7 +24,10 @@ export class Sky {
     uNight: { value: 0 },
     uCloud: { value: 0.5 },
     uTime: { value: 0 },
+    uOmen: { value: 0 },
   };
+  /** 0..1: the sky turns during a major incursion */
+  omen = 0;
   private dome: THREE.Mesh;
   private pmrem: THREE.PMREMGenerator;
   private envScene = new THREE.Scene();
@@ -38,7 +41,7 @@ export class Sky {
       depthWrite: false,
       vertexShader: "varying vec3 vD; void main(){ vD = position; vec4 p = projectionMatrix*modelViewMatrix*vec4(position,1.0); gl_Position = p.xyww; }",
       fragmentShader: /* glsl */ `
-        uniform vec3 uSun, uTop, uHorizon, uSunColor; uniform float uNight, uCloud, uTime; varying vec3 vD;
+        uniform vec3 uSun, uTop, uHorizon, uSunColor; uniform float uNight, uCloud, uTime, uOmen; varying vec3 vD;
         float h(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7)))*43758.5453); }
         float n(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f); return mix(mix(h(i),h(i+vec2(1,0)),f.x), mix(h(i+vec2(0,1)),h(i+1.0),f.x), f.y); }
         float fbm(vec2 p){ float s=0.0, a=0.5; for(int i=0;i<5;i++){ s+=a*n(p); p*=2.03; a*=0.5; } return s; }
@@ -55,6 +58,12 @@ export class Sky {
             col = mix(col, cc, c*smoothstep(0.0,0.14,d.y)*0.9);
             float star = step(0.9975, h(floor(d.xz/(d.y+0.3)*420.0)));
             col += star*uNight*(1.0-c)*smoothstep(0.1,0.4,d.y);
+          }
+          if (uOmen > 0.001) {
+            vec3 dusk = mix(vec3(0.42,0.08,0.2), vec3(0.07,0.02,0.16), clamp(d.y*1.6,0.0,1.0));
+            float swirl = fbm(d.xz/(abs(d.y)+0.22)*2.2 + vec2(uTime*0.05, -uTime*0.03));
+            dusk += vec3(0.55,0.08,0.45) * smoothstep(0.55,0.85,swirl) * smoothstep(0.02,0.3,d.y);
+            col = mix(col, dusk, uOmen*0.82);
           }
           gl_FragColor = vec4(col, 1.0);
           #include <tonemapping_fragment>
@@ -103,7 +112,10 @@ export class Sky {
     this.sun.position.set(fx + dir.x * 420, fy + dir.y * 420, fz + dir.z * 420);
     this.hemi.color.copy(u.uTop.value).lerp(tmp.set(0xffffff), 0.45);
     this.hemi.intensity = 0.55 + 0.75 * day;
-    this.fog.color.copy(u.uHorizon.value);
+    u.uOmen.value = this.omen;
+    this.fog.color.copy(u.uHorizon.value).lerp(tmp.set(0x4a1c38), this.omen * 0.75);
+    this.sun.color.lerp(tmp.set(0xd978c8), this.omen * 0.6);
+    this.hemi.color.lerp(tmp.set(0xb070d0), this.omen * 0.55);
     this.fog.near = 180 - rain * 150;
     this.fog.far = 1900 - rain * 1350;
     this.dome.position.copy(focus);

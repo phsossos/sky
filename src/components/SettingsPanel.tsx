@@ -27,7 +27,7 @@ function Range({ value, min, max, step, onChange, show }: { value: number; min: 
 export function ControlsList({ t }: { t: T }) {
   const rows: [string, Key][] = [
     ["W A S D", "kMove"], ["Mouse", "kLook"], ["LMB / RMB · Q / R", "kSwing"], ["Space", "kJump"], ["Shift", "kSprint"],
-    ["F", "kZip"], ["G", "kBoth"], ["E", "kWall"], ["V", "kLight"], ["B", "kHeavy"], ["C", "kDodge"], ["X", "kWeb"], ["T", "kTrick"], ["Esc / P", "kPause"],
+    ["F", "kZip"], ["G", "kBoth"], ["E", "kWall"], ["M / Tab", "kMenu"], ["Z", "kDash"], ["H", "kRush"], ["Y · J · K", "kAbil"], ["U · I", "kUlt"], ["V", "kLight"], ["B", "kHeavy"], ["C", "kDodge"], ["X", "kWeb"], ["T", "kTrick"], ["Esc / P", "kPause"],
   ];
   return (
     <dl className="keys">
